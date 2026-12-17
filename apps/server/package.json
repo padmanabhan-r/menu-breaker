@@ -1,0 +1,29 @@
+{
+  "name": "@mb/server",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch --env-file=../../.env src/index.ts",
+    "start": "tsx --env-file=../../.env src/index.ts",
+    "typecheck": "tsc -p .",
+    "serve": "tsx src/index.ts"
+  },
+  "dependencies": {
+    "@fastify/formbody": "^9.0.2",
+    "@fastify/static": "^11.0.0",
+    "@fastify/websocket": "^11.2.0",
+    "@mb/model": "workspace:*",
+    "@mb/protocol": "workspace:*",
+    "@mb/ui": "workspace:*",
+    "@openuidev/react-lang": "1.3.0",
+    "fastify": "^5.12.10",
+    "openai": "^7.77.0",
+    "twilio": "^6.4.1",
+    "ws": "^8.23.3"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/ws": "^8.18.2",
+    "tsx": "^4.21.0"
+  }
+}
