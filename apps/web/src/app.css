@@ -1224,3 +1224,18 @@ a {
     display: none;
   }
 }
+
+.start-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+.start-check input {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--mint);
+}

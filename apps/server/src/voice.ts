@@ -28,11 +28,38 @@ export function voiceAvailable(env: NodeJS.ProcessEnv = process.env): boolean {
 
 const pending = new Map<string, Promise<Buffer | null>>();
 
+/** A line's file name: from its voice, model and words, so the same line is never made twice. */
+export const speechName = (text: string, who: Speaker) =>
+  createHash("sha256").update(`${VOICES[who]}\n${MODEL}\n${text}`).digest("hex").slice(0, 24);
+
+/** A made line as a μ-law WAV file, for Twilio's <Play>: null if it has not been made. */
+export function speechWav(name: string): Buffer | null {
+  if (!/^[0-9a-f]{24}$/.test(name)) return null;
+  const file = `${CACHE}${name}.ulaw`;
+  if (!existsSync(file)) return null;
+  const data = readFileSync(file);
+  const h = Buffer.alloc(44);
+  h.write("RIFF", 0);
+  h.writeUInt32LE(36 + data.length, 4);
+  h.write("WAVE", 8);
+  h.write("fmt ", 12);
+  h.writeUInt32LE(16, 16);
+  h.writeUInt16LE(7, 20); // μ-law
+  h.writeUInt16LE(1, 22);
+  h.writeUInt32LE(SAMPLE_RATE, 24);
+  h.writeUInt32LE(SAMPLE_RATE, 28);
+  h.writeUInt16LE(1, 32);
+  h.writeUInt16LE(8, 34);
+  h.write("data", 36);
+  h.writeUInt32LE(data.length, 40);
+  return Buffer.concat([h, data]);
+}
+
 /** The words in this speaker's voice as μ-law audio, or null when no voice is set up or the request failed. */
 export function speech(text: string, who: Speaker, env: NodeJS.ProcessEnv = process.env): Promise<Buffer | null> {
   const key = env.ELEVENLABS_API_KEY;
   if (!key || !text.trim()) return Promise.resolve(null);
-  const name = createHash("sha256").update(`${VOICES[who]}\n${MODEL}\n${text}`).digest("hex").slice(0, 24);
+  const name = speechName(text, who);
   const file = `${CACHE}${name}.ulaw`;
   if (existsSync(file)) return Promise.resolve(readFileSync(file));
   const already = pending.get(name);

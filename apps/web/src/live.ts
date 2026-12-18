@@ -4,11 +4,14 @@
  */
 import type { AudioTrack, PageAction, ServerMessage } from "@mb/protocol";
 import type { CallSource } from "./sample/replay";
+import { BrowserJoin } from "./join";
 
 export interface StartRequest {
   goal: string;
   line: "practice" | "phone";
   company?: { id: string } | { name: string; number: string };
+  /** The owner may be rung on their own phone instead of this page. */
+  join?: "browser" | "phone";
 }
 
 /** A company the assistant has been tried on, from the server's list. */
@@ -46,12 +49,12 @@ export async function startCall(req: StartRequest): Promise<CallSource> {
     headers: { "content-type": "application/json", ...(req.line === "phone" && key ? { "x-mb-key": key } : {}) },
     body: JSON.stringify(req),
   });
-  const body = (await res.json().catch(() => ({}))) as { id?: string; error?: string };
+  const body = (await res.json().catch(() => ({}))) as { id?: string; error?: string; join?: string | null };
   if (!res.ok || !body.id) throw new Error(body.error ?? "The call could not be started.");
-  return liveCall(body.id);
+  return liveCall(body.id, body.join === "browser" ? new BrowserJoin(body.id) : undefined);
 }
 
-export function liveCall(id: string): CallSource {
+export function liveCall(id: string, browser?: BrowserJoin): CallSource {
   let ws: WebSocket | null = null;
   let stopped = false;
   let ended = false;
@@ -60,9 +63,12 @@ export function liveCall(id: string): CallSource {
   const queue: PageAction[] = [];
 
   return {
+    joinsHere: Boolean(browser),
     // Each connection is sent the whole call so far, so a reconnection only has to clear the page and listen again.
     start(onMessage, onConnection) {
       stopped = false;
+      // A call joined in the browser registers this page now, so it can be rung the moment a person answers.
+      browser?.start().catch(() => {});
       let attempt = 0;
       const connect = () => {
         ws?.close();
@@ -113,11 +119,13 @@ export function liveCall(id: string): CallSource {
       if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ kind: "listen", on: Boolean(next) }));
     },
     act(action) {
+      if (action.kind === "join" || action.kind === "take_over") browser?.accept();
       if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(action));
       else queue.push(action);
     },
     stop() {
       stopped = true;
+      browser?.close();
       if (retry) clearTimeout(retry);
       ws?.close();
       ws = null;

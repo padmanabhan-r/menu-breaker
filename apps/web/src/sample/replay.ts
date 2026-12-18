@@ -65,6 +65,8 @@ export interface CallSource {
   /** onMessage may be sent { kind: "reset" } before a reconnection replays the call from the start. */
   start(onMessage: (m: ServerMessage | { kind: "reset" }) => void, onConnection?: (c: Connection) => void): void;
   act(action: PageAction): void;
+  /** A real call that rings this page, not a phone, when a person answers. */
+  joinsHere?: boolean;
   /** Real call audio for listening in, when the call has any. The sample and the practice line leave it out. */
   listen?(sink: ((track: AudioTrack, data: string) => void) | null): void;
   stop(): void;

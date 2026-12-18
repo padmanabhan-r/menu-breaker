@@ -3,10 +3,12 @@
  *
  * - The call opens a one-way Media Stream of the company's audio (inbound track only), then waits.
  *   https://www.twilio.com/docs/voice/twiml/stream
- * - Keys are <Play digits>, speech is <Say>; each is an update to the live call, and the stream keeps running.
- * - When a person answers: listening stops (<Stop><Stream>), then the user's phone is rung with <Dial><Number>.
- *   Their phone says who is waiting and only pressing 1 joins them, so a voicemail never gets the call.
- *   https://www.twilio.com/docs/voice/twiml/number
+ * - Keys are <Play digits>; speech is a line made in the assistant's voice and played with <Play> (Twilio's <Say>
+ *   only if that fails). Each is an update to the live call, and the stream keeps running.
+ * - When a person answers: listening stops (<Stop><Stream>), then the user is rung. In the browser, the page that
+ *   started the call is rung with <Dial><Client> and joins with a tap (Twilio's Voice SDK). On the owner's phone,
+ *   <Dial><Number>: it says who is waiting and only pressing 1 joins, so a voicemail never gets the call.
+ *   https://www.twilio.com/docs/voice/twiml/client  https://www.twilio.com/docs/voice/twiml/number
  *
  * Twilio reaches this server through MB_PUBLIC_URL (a tunnel while developing). Every webhook is checked against
  * Twilio's signature.
@@ -17,12 +19,13 @@ import type { Line, LineHandlers } from "./types";
 import { Utterances } from "./audio";
 import { openTranscriber, type Transcriber } from "./stt";
 import { DISCLOSURE } from "../session";
+import { speech, speechName } from "../voice";
 
 const { VoiceResponse } = twilio.twiml;
 const VOICE = "Polly.Joanna-Neural" as const;
 /** The longest a real call may run, enforced by Twilio itself. */
 export const CALL_LIMIT_S = 45 * 60;
-const RING_USER_S = 30;
+const RING_USER_S = 45;
 
 export interface TwilioConfig {
   accountSid: string;
@@ -31,6 +34,25 @@ export interface TwilioConfig {
   userPhone: string;
   publicUrl: string;
   elevenLabsKey: string;
+  /** An API key and secret for browser joining; without them only the owner's phone can be rung. */
+  apiKey?: string;
+  apiSecret?: string;
+}
+
+/** How the user joins once a person answers: the page they are on, or the owner's own phone. */
+export type JoinBy = "browser" | "phone";
+
+export const browserJoin = (c: TwilioConfig | null) => Boolean(c?.apiKey && c.apiSecret);
+
+/** The name a call's page registers under, so <Dial><Client> rings that page and no other. */
+export const clientIdentity = (callId: string) => `mb-${callId}`;
+
+/** A short-lived token that lets one call's page take an incoming call and nothing else. */
+export function joinToken(c: TwilioConfig, callId: string): string {
+  const { AccessToken } = twilio.jwt;
+  const token = new AccessToken(c.accountSid, c.apiKey!, c.apiSecret!, { identity: clientIdentity(callId), ttl: 3600 });
+  token.addGrant(new AccessToken.VoiceGrant({ incomingAllow: true }));
+  return token.toJwt();
 }
 
 export function twilioConfig(env = process.env): TwilioConfig | null {
@@ -42,12 +64,15 @@ export function twilioConfig(env = process.env): TwilioConfig | null {
     publicUrl: (env.MB_PUBLIC_URL ?? "").replace(/\/$/, ""),
     elevenLabsKey: env.ELEVENLABS_API_KEY ?? "",
   };
-  return Object.values(c).every(Boolean) ? c : null;
+  if (!Object.values(c).every(Boolean)) return null;
+  return { ...c, apiKey: env.TWILIO_API_KEY || undefined, apiSecret: env.TWILIO_API_SECRET || undefined };
 }
 
 function wait(r: InstanceType<typeof VoiceResponse>) {
   r.pause({ length: CALL_LIMIT_S });
 }
+
+type Twiml = InstanceType<typeof VoiceResponse> | ReturnType<InstanceType<typeof VoiceResponse>["gather"]>;
 
 /** Every live Twilio call, so webhooks and the media socket can find theirs. */
 export const twilioLines = new Map<string, TwilioLine>();
@@ -71,12 +96,22 @@ export class TwilioLine implements Line {
     private readonly companyName: string,
     private readonly c: TwilioConfig,
     private readonly log: (m: string) => void,
+    readonly joinBy: JoinBy = "phone",
+    /** Twilio ends the call itself at this length. */
+    private readonly limitS = CALL_LIMIT_S,
   ) {
     this.client = twilio(c.accountSid, c.authToken);
   }
 
   url(path: string): string {
     return `${this.c.publicUrl}/twilio/${path}/${this.callId}`;
+  }
+
+  /** Says the words in the assistant's voice: a made line played into the call, or Twilio's own voice if that fails. */
+  private async speak(r: Twiml, text: string): Promise<void> {
+    const made = await speech(text, "assistant");
+    if (made) r.play(`${this.c.publicUrl}/voice/${speechName(text, "assistant")}.wav`);
+    else r.say({ voice: VOICE }, text);
   }
 
   async dial(handlers: LineHandlers): Promise<void> {
@@ -96,7 +131,7 @@ export class TwilioLine implements Line {
         to: this.to,
         from: this.c.from,
         twiml: r.toString(),
-        timeLimit: CALL_LIMIT_S,
+        timeLimit: this.limitS,
         statusCallback: this.url("status"),
         statusCallbackMethod: "POST",
         statusCallbackEvent: ["initiated", "ringing", "answered", "completed"],
@@ -160,7 +195,7 @@ export class TwilioLine implements Line {
   async say(text: string): Promise<void> {
     if (this.connecting) return;
     const r = new VoiceResponse();
-    r.say({ voice: VOICE }, text.slice(0, 300));
+    await this.speak(r, text.slice(0, 300));
     wait(r);
     await this.update(r.toString());
   }
@@ -173,7 +208,7 @@ export class TwilioLine implements Line {
     this.stt?.close();
     const r = new VoiceResponse();
     r.stop().stream({ name: "listen" });
-    r.say({ voice: VOICE }, DISCLOSURE);
+    await this.speak(r, DISCLOSURE);
     // Test runs never ring the user: the call ends after the greeting instead.
     if (process.env.MB_NO_RING === "1") {
       r.hangup();
@@ -181,8 +216,21 @@ export class TwilioLine implements Line {
       return;
     }
     const dial = r.dial({ timeout: RING_USER_S, callerId: this.c.from, action: this.url("dial-done"), method: "POST" });
-    dial.number({ url: this.url("whisper"), method: "POST" }, this.c.userPhone);
+    if (this.joinBy === "browser") {
+      // The page answers with a tap; Twilio says when it has, and that is the moment the user is on the call.
+      dial.client(
+        { statusCallbackEvent: ["answered"], statusCallback: this.url("client-answered"), statusCallbackMethod: "POST" },
+        clientIdentity(this.callId),
+      );
+    } else dial.number({ url: this.url("whisper"), method: "POST" }, this.c.userPhone);
     await this.update(r.toString());
+  }
+
+  /** The page took the call. */
+  clientAnswered(): void {
+    if (this.joined) return;
+    this.joined = true;
+    this.h?.userConnected();
   }
 
   /** On the user's own phone once they pick up: who is waiting, and press 1 to join. */

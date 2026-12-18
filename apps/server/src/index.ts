@@ -18,12 +18,12 @@ import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { modelConfig } from "@mb/model";
 import type { AudioTrack, PageAction, PageControl } from "@mb/protocol";
 import { dialable as dialRule } from "./line/dial-rules";
-import { CallSession } from "./session";
+import { CallSession, DISCLOSURE } from "./session";
 import { findCompany, lookupAvailable } from "./lookup";
 import { SimulatedLine } from "./line/simulated";
-import { voiceAvailable } from "./voice";
+import { speech, speechWav, voiceAvailable } from "./voice";
 import { COMPANIES, display, listedCompany } from "./companies";
-import { TwilioLine, twilioConfig, twilioLines } from "./line/twilio";
+import { browserJoin, joinToken, TwilioLine, twilioConfig, twilioLines, type JoinBy } from "./line/twilio";
 import type { Line } from "./line/types";
 
 const PORT = Number(process.env.MB_PORT ?? process.env.PORT ?? 8787);
@@ -45,6 +45,25 @@ function underLimit(starts: Map<string, number[]>, ip: string, perHour: number):
 }
 
 const practiceAllowed = (ip: string) => underLimit(practiceStarts, ip, PRACTICE_PER_HOUR);
+
+/**
+ * Real calls by visitors: only to a listed company, joined in the browser, a couple an hour from one address, a
+ * cap a day for the whole server, and shorter than the owner's. Off unless MB_PUBLIC_CALLS=1.
+ */
+const PUBLIC_CALLS = process.env.MB_PUBLIC_CALLS === "1";
+const PUBLIC_PER_HOUR = Number(process.env.MB_PUBLIC_PER_HOUR ?? 2);
+const PUBLIC_PER_DAY = Number(process.env.MB_PUBLIC_PER_DAY ?? 20);
+const PUBLIC_LIMIT_S = 20 * 60;
+const publicStarts = new Map<string, number[]>();
+const publicToday = { day: "", count: 0 };
+function publicAllowed(ip: string): string | null {
+  const day = new Date().toISOString().slice(0, 10);
+  if (publicToday.day !== day) Object.assign(publicToday, { day, count: 0 });
+  if (publicToday.count >= PUBLIC_PER_DAY) return "Today's real calls are used up. Try the practice line, or come back tomorrow.";
+  if (!underLimit(publicStarts, ip, PUBLIC_PER_HOUR)) return "That's a lot of real calls from here. Try again in an hour, or try the practice line.";
+  publicToday.count++;
+  return null;
+}
 /** Calls spend model credit, so only a few run at once and each is dropped a while after it ends. */
 const MAX_RUNNING = Number(process.env.MB_MAX_CALLS ?? 3);
 const KEEP_AFTER_END_MS = 10 * 60_000;
@@ -91,9 +110,17 @@ app.get("/api/health", async () => ({
   running: running(),
   max: MAX_RUNNING,
   phone: Boolean(phone),
+  publicCalls: PUBLIC_CALLS && browserJoin(phone),
+  browserJoin: browserJoin(phone),
   voice: voiceAvailable(),
   lookup: lookupAvailable(),
 }));
+
+/** Lines made in the assistant's voice, fetched by Twilio to play into a call. Names are hashes, so unguessable. */
+app.get<{ Params: { name: string } }>("/voice/:name.wav", async (req, reply) => {
+  const wav = speechWav(req.params.name);
+  return wav ? reply.type("audio/wav").header("cache-control", "public, max-age=86400").send(wav) : reply.code(404).send();
+});
 
 /** The listed companies, for the page's picker. */
 app.get("/api/companies", async () => COMPANIES.map((c) => ({ id: c.id, name: c.name, short: c.short, kind: c.kind, display: display(c.number) })));
@@ -122,6 +149,8 @@ interface StartBody {
   goal?: unknown;
   line?: unknown;
   company?: { id?: unknown; name?: unknown; number?: unknown };
+  /** How to join once a person answers: "browser" (any visitor) or "phone" (the owner's own phone). */
+  join?: unknown;
 }
 
 app.post<{ Body: StartBody }>("/api/calls", async (req, reply) => {
@@ -140,9 +169,17 @@ app.post<{ Body: StartBody }>("/api/calls", async (req, reply) => {
     line = new SimulatedLine(undefined, 1, voiceAvailable());
   } else if (req.body?.line === "phone") {
     if (!phone) return reply.code(503).send({ error: "Real calls are not set up on this server." });
-    if (!keyOk(req.headers["x-mb-key"])) return reply.code(403).send({ error: "Real calls need the owner's key." });
+    const owner = keyOk(req.headers["x-mb-key"]);
     // A listed company is called on its known number; any other is the owner's to type.
     const listed = listedCompany(req.body.company?.id);
+    if (!owner) {
+      if (!PUBLIC_CALLS || !browserJoin(phone)) return reply.code(403).send({ error: "Real calls are placed by this server's owner for now." });
+      if (!listed) return reply.code(403).send({ error: "Pick one of the listed companies." });
+      const refused = publicAllowed(req.ip);
+      if (refused) return reply.code(429).send({ error: refused });
+    }
+    // Visitors always join in the browser; the owner may have their own phone rung instead.
+    const joinBy: JoinBy = owner && (req.body.join === "phone" || !browserJoin(phone)) ? "phone" : "browser";
     const name = listed?.name ?? (typeof req.body.company?.name === "string" ? req.body.company.name.trim().slice(0, 60) : "");
     const number = listed?.number ?? (typeof req.body.company?.number === "string" ? req.body.company.number.replace(/[^\d+]/g, "") : "");
     if (!name) return reply.code(400).send({ error: "Which company should it call?" });
@@ -150,7 +187,8 @@ app.post<{ Body: StartBody }>("/api/calls", async (req, reply) => {
       return reply.code(400).send({ error: "Only US and Canadian toll-free numbers can be called, written like +18005551234." });
     }
     company = { name, number, hours: "" };
-    line = new TwilioLine(id, number, name, phone, log);
+    line = new TwilioLine(id, number, name, phone, log, joinBy, owner ? undefined : PUBLIC_LIMIT_S);
+    joinBys.set(id, joinBy);
   } else {
     return reply.code(400).send({ error: "Choose the practice line or a real company." });
   }
@@ -175,7 +213,17 @@ app.post<{ Body: StartBody }>("/api/calls", async (req, reply) => {
     setTimeout(() => calls.delete(id), KEEP_AFTER_END_MS);
   }, 5000);
   void session.start().catch((e) => app.log.error({ call: id }, String(e)));
-  return { id };
+  return { id, join: joinBys.get(id) ?? null };
+});
+
+/** How each real call's user joins, for the page. */
+const joinBys = new Map<string, JoinBy>();
+
+/** A browser-joining call's page asks for this once, so it can be rung when a person answers. */
+app.get<{ Params: { id: string } }>("/api/calls/:id/token", async (req, reply) => {
+  const line = twilioLines.get(req.params.id);
+  if (!phone || !line || line.joinBy !== "browser" || !browserJoin(phone)) return reply.code(404).send({ error: "No such call." });
+  return { token: joinToken(phone, req.params.id) };
 });
 
 const ACTIONS = new Set(["press_key", "say", "join", "take_over", "hang_up"]);
@@ -276,6 +324,12 @@ app.post<Hook>("/twilio/join/:id", async (req, reply) => {
   return twiml(reply, line ? line.joinTwiml(req.body.Digits ?? "") : "<Response><Hangup/></Response>");
 });
 
+app.post<Hook>("/twilio/client-answered/:id", async (req, reply) => {
+  if (!fromTwilio(req)) return reply.code(403).send();
+  if (req.body.CallStatus === "in-progress") twilioLines.get(req.params.id)?.clientAnswered();
+  return reply.code(204).send();
+});
+
 app.post<Hook>("/twilio/dial-done/:id", async (req, reply) => {
   if (!fromTwilio(req)) return reply.code(403).send();
   const line = twilioLines.get(req.params.id);
@@ -314,6 +368,8 @@ if (existsSync(WEB_DIST)) {
 
 await app.listen({ port: PORT, host: process.env.MB_HOST ?? "127.0.0.1" });
 app.log.info(`model: ${model.provider} ${model.screenModel}`);
+// The line said to every person who answers is made once at start, so it plays with no wait.
+void speech(DISCLOSURE, "assistant");
 if (phone) {
   app.log.info(`real calls: on, through ${phone.publicUrl}`);
   if (!process.env.MB_LIVE_KEY) app.log.info(`real calls key for this run: open the page with ?key=${LIVE_KEY}`);

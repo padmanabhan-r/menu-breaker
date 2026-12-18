@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { CallAudio, RecordedCall, type CallSound } from "./listen";
 import { askToNotify, personAnswered } from "./alert";
+import { BrowserJoin } from "./join";
 import { Renderer } from "@openuidev/react-lang";
 import { library, StatusTarget } from "@mb/ui";
 import type { CallEvent, CallMoment, CallOutcome, FailDetail, PageAction, ServerMessage } from "@mb/protocol";
@@ -446,6 +447,8 @@ interface Server {
   up: boolean;
   /** This browser holds the owner's key and the server can place real calls. */
   phone: boolean;
+  /** Anyone may place a real call to a listed company, joined in the browser. */
+  publicCalls: boolean;
   /** The server can look up a company's number. */
   lookup: boolean;
 }
@@ -456,12 +459,12 @@ function useServer(): Server | null {
     const key = ownerKey();
     fetch("/api/health")
       .then((r) => (r.ok ? r.json() : Promise.reject()))
-      .then(async (h: { phone?: boolean; lookup?: boolean }) => {
+      .then(async (h: { phone?: boolean; lookup?: boolean; publicCalls?: boolean }) => {
         // Real calls are offered only on a server that can make them, to the owner holding its key.
         const owner = Boolean(h.phone && key) && (await fetch(`/api/live-key?key=${encodeURIComponent(key ?? "")}`).then((r) => r.json()).then((r: { ok?: boolean }) => Boolean(r.ok)).catch(() => false));
-        setServer({ up: true, phone: owner, lookup: Boolean(h.lookup) });
+        setServer({ up: true, phone: owner, publicCalls: Boolean(h.publicCalls), lookup: Boolean(h.lookup) });
       })
-      .catch(() => setServer({ up: false, phone: false, lookup: false }));
+      .catch(() => setServer({ up: false, phone: false, publicCalls: false, lookup: false }));
   }, []);
   return server;
 }
@@ -478,10 +481,12 @@ const GOAL_HINT = "My phone bill went up by $20 this month and I don't know why"
 
 function StartCall({
   phone,
+  publicCalls,
   lookup,
   onStart,
 }: {
   phone: boolean;
+  publicCalls: boolean;
   lookup: boolean;
   onStart: (source: CallSource, kind: Kind) => void;
 }) {
@@ -496,6 +501,9 @@ function StartCall({
   const [companies, setCompanies] = useState<ListedCompany[]>([]);
   /** A listed company's id, or "other" for one typed in. */
   const [pick, setPick] = useState("");
+  /** The owner may be rung on their own phone; everyone else joins on this page. */
+  const [ringPhone, setRingPhone] = useState(false);
+  const canCall = phone || (publicCalls && pick !== "other");
   useEffect(() => {
     void listedCompanies().then((list) => {
       setCompanies(list);
@@ -523,6 +531,7 @@ function StartCall({
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     askToNotify();
+    if (line === "phone" && !ringPhone) void BrowserJoin.askForMic();
     setBusy(true);
     setError(null);
     try {
@@ -530,6 +539,7 @@ function StartCall({
         goal: goal.trim() || GOAL_HINT,
         line,
         company: line !== "phone" ? undefined : pick === "other" ? { name: company.trim(), number: number.trim() } : { id: pick },
+        join: line === "phone" && phone && ringPhone ? "phone" : "browser",
       });
       onStart(source, line);
     } catch (err) {
@@ -539,7 +549,7 @@ function StartCall({
   };
   return (
     <form className="start" onSubmit={submit}>
-      {phone || lookup ? (
+      {phone || lookup || publicCalls ? (
         <div className="start-switch" role="radiogroup" aria-label="Who to call">
           {(["practice", "phone"] as const).map((l) => (
             <button
@@ -652,8 +662,18 @@ function StartCall({
             </label>
             </>
           ) : null}
+          {phone ? (
+            <label className="start-check">
+              <input type="checkbox" checked={ringPhone} onChange={(e) => setRingPhone(e.target.checked)} />
+              Ring my phone instead of this page
+            </label>
+          ) : null}
           <p className="start-line">
-            {phone ? "It says it's an automated assistant, and rings you when a person answers." : "Real calls are placed by this server's owner for now."}
+            {!canCall
+              ? "Real calls are placed by this server's owner for now."
+              : ringPhone
+                ? "It says it's an automated assistant, then rings your phone when a person answers."
+                : "It says it's an automated assistant, then this page rings when a person answers."}
           </p>
         </div>
       ) : (
@@ -668,7 +688,7 @@ function StartCall({
         </p>
       ) : null}
       <div className="mb-actions">
-        <button type="submit" className="mb-button" data-variant="primary" disabled={busy || (line === "phone" && !phone)}>
+        <button type="submit" className="mb-button" data-variant="primary" disabled={busy || (line === "phone" && !canCall)}>
           {busy ? "Starting…" : "Start the call"}
         </button>
       </div>
@@ -707,7 +727,7 @@ export function App() {
           </p>
           {server?.up ? (
             <>
-              <StartCall phone={server.phone} lookup={server.lookup} onStart={(source, kind) => setCall({ source, kind })} />
+              <StartCall phone={server.phone} publicCalls={server.publicCalls} lookup={server.lookup} onStart={(source, kind) => setCall({ source, kind })} />
               <button type="button" className="mb-button start-sample" data-variant="secondary" onClick={sample}>
                 Or watch a recorded sample call
               </button>
