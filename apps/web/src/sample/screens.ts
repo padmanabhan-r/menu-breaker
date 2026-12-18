@@ -28,16 +28,17 @@ export const HOLD = HOLD_EXAMPLE;
 export const PERSON = `root = Screen([head, who, note, first, acts])
 head = Header("Dana is on the line", "Join now, Dana is waiting", "good")
 who = Person("Dana", "Refunds, Larkspur Energy")
-note = Note("“Thanks for holding, this is Dana in refunds, how can I help?”", "good")
+note = Note("“Thanks for holding, this is Dana in refunds. How can I help?”", "good")
 first = Checklist("Say first", ["I was charged twice on my November bill", "I'd like the second charge refunded"])
 acts = Actions([join, hang])
 join = ActionButton("Join the call", @Join(), "primary")
 hang = ActionButton("Hang up", @HangUp(), "danger")`;
 
-export const SUMMARY = `root = Screen([head, facts, promised, next])
-head = Header("Refund agreed", "You talked with Dana in refunds after 22 minutes on hold", "good")
-facts = Facts([r, d])
-r = Fact("Reference", "LK-48213")
-d = Fact("Spoke with", "Dana, refunds")
-promised = Checklist("What they promised", ["Refund of $86.40 within 5 to 7 business days", "Email confirmation today"])
-next = Checklist("If it hasn't arrived", ["Call back after 24 December and quote LK-48213"])`;
+export const SUMMARY = `root = Screen([head, facts, real, note])
+head = Header("This is where you take over", "Dana in refunds answered after 22 minutes in the queue", "good")
+facts = Facts([w, k, p])
+w = Fact("Time in the queue", "22 min")
+k = Fact("Keys pressed", "2 for billing, 1 for refunds")
+p = Fact("Answered by", "Dana, refunds")
+real = Checklist("On a real call", ["Your phone rings, or this page connects you", "Dana hears you straight away: the assistant has already said you're coming", "The map and the transcript stay here for the rest of the call"])
+note = Note("This was a sample with a made-up company, so the call ends here.")`;

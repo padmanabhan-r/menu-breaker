@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
-import { CallAudio, SpokenCall } from "./listen";
+import { CallAudio, RecordedCall, SpokenCall, type CallSound } from "./listen";
 import { Renderer } from "@openuidev/react-lang";
 import { library, StatusTarget } from "@mb/ui";
 import type { CallEvent, CallMoment, CallOutcome, FailDetail, PageAction, ServerMessage } from "@mb/protocol";
-import { sampleCall, type CallSource, type Connection } from "./sample/replay";
+import { SAMPLE_LINES, sampleCall, type CallSource, type Connection } from "./sample/replay";
 import { lookupCompany, ownerKey, startCall, type FoundCompany } from "./live";
 import { buildMap, type CallMap } from "./map";
 import { MenuMap } from "./MenuMap";
@@ -211,10 +211,11 @@ function CallView({ source, kind, onClose }: { source: CallSource; kind: Kind; o
   const now = useNow(!ended && connection !== "lost");
   const call = readCall(state.events, now);
 
-  // Listening in, until you join: a real call plays its own audio; a made-up one is read aloud by the browser.
+  // Listening in, until you join: a real call plays its own audio, the sample its recorded sound, and the practice
+  // line is read aloud by the browser.
   const handedOver = ended || state.events.some((e) => e.type === "user_joined");
   const [listening, setListening] = useState(false);
-  const spoken = useRef<SpokenCall | null>(null);
+  const spoken = useRef<CallSound | null>(null);
   const heardUpTo = useRef(0);
   useEffect(() => {
     if (!listening || handedOver) return;
@@ -226,7 +227,7 @@ function CallView({ source, kind, onClose }: { source: CallSource; kind: Kind; o
         audio.close();
       };
     }
-    const s = new SpokenCall();
+    const s = kind === "sample" ? new RecordedCall(SAMPLE_LINES, state.events) : new SpokenCall();
     spoken.current = s;
     return () => {
       spoken.current = null;
@@ -238,10 +239,7 @@ function CallView({ source, kind, onClose }: { source: CallSource; kind: Kind; o
     const fresh = state.events.filter((e) => e.seq > heardUpTo.current);
     heardUpTo.current = state.events.at(-1)?.seq ?? heardUpTo.current;
     if (!s) return;
-    for (const e of fresh) {
-      if (e.type === "line_said") s.say(e.text, e.speaker);
-      else if (e.type === "key_pressed") s.keys(e.keys);
-    }
+    for (const e of fresh) s.event(e);
   }, [state.events]);
 
   // A new screen replaces the old one only once it has drawn more than its status line, so the sheet never blanks.
@@ -418,7 +416,7 @@ function Wave() {
 const DEMO_MAP: CallMap = {
   trail: ["Billing", "Refunds"],
   steps: [
-    { kind: "start", company: "Cobalt Power" },
+    { kind: "start", company: "Larkspur Energy" },
     {
       kind: "menu",
       options: [

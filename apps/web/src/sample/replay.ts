@@ -9,35 +9,52 @@ type Step = { wait: number } & ({ event: CallEventBody } | { screen: string; mom
 
 const COMPANY = { name: "Larkspur Energy", number: "+18005550142", hours: "Mon–Fri, 8am–8pm Eastern" };
 
+/**
+ * What the sample's company and people say, each with its recorded clip (public/sample) and how long it runs, so the
+ * call moves at the speed of speech the way a real one does.
+ */
+export const SAMPLE_LINES = {
+  welcome: { text: "Thank you for calling Larkspur Energy. For billing, press 2. To report an outage, press 3. For anything else, press 0.", ms: 9100 },
+  billing: { text: "Billing. For a refund, or a charge you don't recognise, press 1. To make a payment, press 2. To hear your balance, press 3.", ms: 10100 },
+  queue: { text: "Thank you. All of our billing specialists are helping other customers. Your call is important to us. The current wait time is about fifteen minutes.", ms: 9500 },
+  patience: { text: "Thank you for your patience. Please stay on the line, and the next available specialist will be with you shortly.", ms: 5850 },
+  dana: { text: "Thanks for holding, this is Dana in refunds. How can I help?", ms: 3560 },
+  disclosure: { text: "Hi, thanks for waiting. I'm an automated assistant calling for a customer. One moment please, I'm connecting them now.", ms: 6720 },
+} as const;
+const L = SAMPLE_LINES;
+
 const TO_PERSON: Step[] = [
   { wait: 0, event: { type: "call_planned", company: COMPANY, goal: "Double charge on the November bill", department: "Billing" } },
   { wait: 0, screen: PLAN, moment: "plan" },
-  { wait: 2200, event: { type: "dialling" } },
-  { wait: 2000, event: { type: "answered" } },
-  { wait: 900, event: { type: "line_said", speaker: "assistant", text: "Hi, I'm an automated assistant calling for a customer. This call may be transcribed." } },
-  { wait: 1800, event: { type: "line_said", speaker: "line", text: "Thank you for calling Larkspur Energy. For billing, press 2. To report an outage, press 3. For anything else, press 0." } },
-  { wait: 300, event: { type: "menu_heard", prompt: "For billing, press 2…", options: [{ keys: "2", label: "Billing" }, { keys: "3", label: "Report an outage" }, { keys: "0", label: "Anything else" }] } },
+  // Two rings, then the company's menu answers.
+  { wait: 1800, event: { type: "dialling" } },
+  { wait: 5600, event: { type: "answered" } },
+  { wait: 600, event: { type: "line_said", speaker: "line", text: L.welcome.text } },
+  { wait: L.welcome.ms, event: { type: "menu_heard", prompt: "For billing, press 2…", options: [{ keys: "2", label: "Billing" }, { keys: "3", label: "Report an outage" }, { keys: "0", label: "Anything else" }] } },
   // A menu's screen says which key was pressed, so it follows the press: the map and the screen never disagree.
-  { wait: 1400, event: { type: "key_pressed", keys: "2", reason: "Billing question", by: "assistant" } },
+  { wait: 900, event: { type: "key_pressed", keys: "2", reason: "Billing question", by: "assistant" } },
   { wait: 0, screen: MENU_ONE, moment: "menu" },
-  { wait: 3400, event: { type: "line_said", speaker: "line", text: "For a refund or a charge you don't recognise, press 1. To make a payment, press 2. To hear your balance, press 3." } },
-  { wait: 300, event: { type: "menu_heard", prompt: "For a refund…", options: [{ keys: "1", label: "Refunds" }, { keys: "2", label: "Make a payment" }, { keys: "3", label: "Hear your balance" }] } },
-  { wait: 1400, event: { type: "key_pressed", keys: "1", reason: "A double charge is a refund", by: "assistant" } },
+  { wait: 900, event: { type: "line_said", speaker: "line", text: L.billing.text } },
+  { wait: L.billing.ms, event: { type: "menu_heard", prompt: "For a refund…", options: [{ keys: "1", label: "Refunds" }, { keys: "2", label: "Make a payment" }, { keys: "3", label: "Hear your balance" }] } },
+  { wait: 900, event: { type: "key_pressed", keys: "1", reason: "A double charge is a refund", by: "assistant" } },
   { wait: 0, screen: MENU_TWO, moment: "menu" },
-  { wait: 3200, event: { type: "on_hold", announcement: "Your call is important to us. Current wait time is about 15 minutes." } },
+  { wait: 900, event: { type: "on_hold", announcement: L.queue.text } },
   // The sample skips ahead through the hold, so it reports the time the way a long call would have counted it.
   { wait: 0, event: { type: "hold_update", waitedSec: 312 } },
   { wait: 0, screen: HOLD, moment: "hold" },
-  { wait: 7000, event: { type: "hold_update", waitedSec: 1320 } },
-  { wait: 2500, event: { type: "line_said", speaker: "person", text: "Thanks for holding, this is Dana in refunds, how can I help?" } },
-  { wait: 200, event: { type: "person_detected" } },
+  { wait: L.queue.ms + 9000, event: { type: "hold_update", waitedSec: 1290 } },
+  { wait: 0, event: { type: "line_said", speaker: "line", text: L.patience.text } },
+  { wait: L.patience.ms + 4500, event: { type: "hold_update", waitedSec: 1320 } },
+  { wait: 0, event: { type: "line_said", speaker: "person", text: L.dana.text } },
+  { wait: L.dana.ms, event: { type: "person_detected" } },
   { wait: 0, screen: PERSON, moment: "person" },
+  { wait: 500, event: { type: "line_said", speaker: "assistant", text: L.disclosure.text } },
 ];
 
 const AFTER_JOIN: Step[] = [
   { wait: 0, event: { type: "user_joined" } },
   { wait: 2500, event: { type: "call_ended", outcome: "joined", durationSec: 1710 } },
-  { wait: 300, event: { type: "summary", text: "Refund agreed.", reference: "LK-48213", promises: ["Refund of $86.40 within 5 to 7 business days"] } },
+  { wait: 300, event: { type: "summary", text: "Handed over to Dana in refunds after 22 minutes in the queue.", promises: [] } },
   { wait: 0, screen: SUMMARY, moment: "ended" },
 ];
 
