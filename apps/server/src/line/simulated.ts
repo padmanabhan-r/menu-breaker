@@ -171,7 +171,9 @@ export class SimulatedLine implements Line {
 
   async pressKeys(keys: string): Promise<void> {
     this.play("assistant", keyTones(keys));
-    const next = this.tree[this.node]?.keys?.[keys];
+    const node = this.tree[this.node];
+    // A key that picks an option goes there; a number keyed in answers the line's question.
+    const next = node?.keys?.[keys] ?? (keys.length > 1 ? node?.answered : undefined);
     if (next) this.later(400, () => this.go(next));
   }
 

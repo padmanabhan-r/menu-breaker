@@ -97,18 +97,18 @@ describe("a call on the practice line", () => {
     expect(note).toContain("never say what was agreed");
   });
 
-  it("says a typed answer on the call but never keeps it", async () => {
+  it("keys a typed number in on the call but never keeps it", async () => {
     const { model, seen } = fakeModel();
     const tree = {
       start: { says: "To pay by card, say or enter your account number now.", answered: "done" },
       done: { says: "Thank you.", then: { after: 100, to: "end" } },
     };
     const line = new SimulatedLine(tree, 0.01);
-    const spoken: string[] = [];
-    const say = line.say.bind(line);
-    line.say = async (t: string) => {
-      spoken.push(t);
-      return say(t);
+    const keyed: string[] = [];
+    const press = line.pressKeys.bind(line);
+    line.pressKeys = async (k: string) => {
+      keyed.push(k);
+      return press(k);
     };
     const session = new CallSession({ id: "t2", company: COMPANY, goal: "Pay my bill", line, model });
     const { events, until } = watch(session);
@@ -116,12 +116,12 @@ describe("a call on the practice line", () => {
     await until(() => seen.some((s) => s.includes("account number now")) && events.some((e) => e.type === "line_said"));
     await until(() => messages0(events));
     await session.act({ kind: "say", text: "4417 22", private: true });
-    expect(spoken).toEqual(["4, 4, 1, 7, 2, 2"]);
+    expect(keyed).toEqual(["441722"]);
     await until(() => session.done);
     const all = JSON.stringify(events) + seen.join("\n");
     expect(all).not.toContain("441722");
     expect(all).not.toContain("4417");
-    expect(all).toContain("(your answer)");
+    expect(all).toContain("(your answer, keyed in)");
   });
 
   it("reports a busy line as a failed call with the reason", async () => {

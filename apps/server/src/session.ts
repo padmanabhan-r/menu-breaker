@@ -3,7 +3,7 @@
  * Every message is kept, so a page that connects late (or reconnects) gets the whole call so far.
  */
 import type { ModelConfig } from "@mb/model";
-import type { CallEvent, CallEventBody, CallMoment, Company, FailDetail, PageAction, ServerMessage } from "@mb/protocol";
+import type { CallEvent, CallEventBody, CallMoment, Company, FailDetail, MenuOption, PageAction, ServerMessage } from "@mb/protocol";
 
 const FAIL_TEXT: Record<FailDetail, string> = {
   busy: "the company's line was busy",
@@ -38,6 +38,12 @@ export class CallSession {
   private readonly events: CallEvent[] = [];
   private phase: Phase = "planned";
   private pressed: string[] = [];
+  /** The latest menu's options, so a later line can be read against them ("for any other queries, press 6"). */
+  private lastMenu: MenuOption[] = [];
+  /** What the line last asked for, so an answer is keyed in the way it asked. */
+  private lastQuestion = "";
+  /** The last thing the line said, for the end of the call. */
+  private lastLine = "";
   private seq = 0;
   private screens = 0;
   private reading: Promise<void> = Promise.resolve();
@@ -130,6 +136,7 @@ export class CallSession {
       companyName: this.o.company.name,
       heard: text,
       pressedSoFar: this.pressed,
+      lastMenu: this.lastMenu,
     });
     if ((this.phase as Phase) === "joined" || (this.phase as Phase) === "ended") return;
     // Ringing the user on a mistake costs them a call, so outside hold a person needs a whole sentence.
@@ -141,8 +148,10 @@ export class CallSession {
     }
     this.log(`heard (${reading.kind}${reading.kind === "menu" ? ` press ${reading.press}` : reading.kind === "voice" ? ` say "${reading.say}"` : ""}): ${text.slice(0, 160)}`);
     this.emit({ type: "line_said", speaker: reading.kind === "person" ? "person" : "line", text });
+    this.lastLine = text;
     switch (reading.kind) {
       case "menu": {
+        if (reading.options.length) this.lastMenu = reading.options;
         this.emit({ type: "menu_heard", prompt: reading.prompt || text, options: reading.options });
         if (reading.press && this.pressed.length < MAX_PRESSES) {
           await this.o.line.pressKeys(reading.press);
@@ -178,6 +187,7 @@ export class CallSession {
         break;
       }
       case "question": {
+        this.lastQuestion = reading.question || text;
         this.emit({ type: "question_asked", text: reading.question, kind: reading.answerKind });
         void this.screen("question", "The line asked something only the user can answer.");
         break;
@@ -209,7 +219,13 @@ export class CallSession {
       case "say": {
         const text = action.text.trim().slice(0, 200);
         if (!text) return;
-        if (action.private) {
+        const digits = text.replace(/[\s-]+/g, "");
+        if (action.private && /^[0-9*#]{2,30}$/.test(digits)) {
+          // A number is keyed in as tones, the way the line asked for it, with the # it asked to end on.
+          const hash = /hash|pound|#/i.test(this.lastQuestion) && !digits.endsWith("#") ? "#" : "";
+          await this.o.line.pressKeys(digits + hash);
+          this.emit({ type: "line_said", speaker: "assistant", text: "(your answer, keyed in)" });
+        } else if (action.private) {
           // Codes are read one character at a time, and only the fact that an answer was given is kept.
           await this.o.line.say(text.replace(/\s+/g, "").split("").join(", "));
           this.emit({ type: "line_said", speaker: "assistant", text: "(your answer)" });
@@ -232,6 +248,7 @@ export class CallSession {
   private async finish(reason: "hung_up" | "company_hung_up" | "failed", detail?: FailDetail): Promise<void> {
     if (this.phase === "ended") return;
     const joined = this.phase === "joined";
+    const wasPerson = this.phase === "person";
     this.phase = "ended";
     await this.reading.catch(() => {});
     const outcome = joined ? "joined" : reason === "failed" ? "failed" : reason === "hung_up" ? "hung_up" : "missed";
@@ -253,7 +270,17 @@ export class CallSession {
       this.pressed.length ? `keys and answers given: ${this.pressed.join(", ")}` : "no keys pressed",
       holdSec ? `time on hold: ${Math.floor(holdSec / 60)}:${String(holdSec % 60).padStart(2, "0")}` : "never on hold",
       `call length: ${Math.floor((Date.now() - this.startedAt) / 60000)}:${String(Math.floor(((Date.now() - this.startedAt) / 1000) % 60)).padStart(2, "0")}`,
-      `outcome: ${outcome === "failed" ? FAIL_TEXT[detail ?? "not_placed"] : outcome}`,
+      `outcome: ${
+        outcome === "failed"
+          ? FAIL_TEXT[detail ?? "not_placed"]
+          : outcome === "joined"
+            ? "the user joined the call"
+            : outcome === "hung_up"
+              ? "the user ended the call"
+              : wasPerson
+                ? "a person answered, but nobody joined in time"
+                : `${this.o.company.name}'s line hung up before a person answered${this.lastLine ? `; the last thing it said: "${this.lastLine.slice(0, 200)}"` : ""}`
+      }`,
     ].join("; ");
     await this.screen(
       "ended",

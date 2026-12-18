@@ -27,7 +27,8 @@ Rules:
 - An automated or virtual assistant introducing itself ("I'm Delta's virtual assistant", "you can say things like") is never "person": it is "voice", "menu" or "other".
 - Speech that is cut off mid-word or mid-sentence is "other": wait for the rest.
 - A yes-or-no or pick-one question whose answer follows plainly from the caller's goal is "voice", with "say" set to that answer (e.g. "Yes").
-- "question" only when it asks for something only the caller knows, such as an account or confirmation number.
+- "question" only when it asks for something only the caller knows, such as an account, ticket or confirmation number.
+- When the line asks for a number or code the caller's goal does not contain, and this line or the last menu offers a way round it ("for any other queries", "to speak to an agent", 0, "press star to go back"), answer "menu" with every option said in this line plus that way round, and press it. A person can look the booking up; the call must not stall waiting for a number. Only when there is no way round is it "question".
 - A short acknowledgement right after the caller spoke ("All right, one moment", "Got it", "Let me look that up") is "other": the system is working, not queueing.
 - "hold" for wait-time messages, "your call is important", "please hold", or music.
 - "person" only for a live human: a first name, "how can I help you", a natural unscripted reply. A recording that says "a representative will be with you" is "hold".
@@ -64,20 +65,21 @@ export function parseReading(raw: string): Reading {
 
 export async function readLine(
   model: ModelConfig,
-  input: { goal: string; companyName: string; heard: string; pressedSoFar: string[] },
+  input: { goal: string; companyName: string; heard: string; pressedSoFar: string[]; lastMenu?: MenuOption[] },
   signal?: AbortSignal,
 ): Promise<Reading> {
   const res = await withFallback(model, (p) => p.client.chat.completions.create(
     {
       model: p.decisionModel,
       temperature: 0,
-      max_tokens: 400,
+      // The model reasons for a few hundred tokens before it answers; too little room and the answer comes back empty.
+      max_tokens: 1500,
       response_format: { type: "json_object" },
       messages: [
         { role: "system", content: READ_SYSTEM },
         {
           role: "user",
-          content: `Company: ${input.companyName}\nCaller's goal: ${input.goal}\nKeys pressed so far: ${input.pressedSoFar.join(", ") || "none"}\nThe line just said: "${input.heard}"`,
+          content: `Company: ${input.companyName}\nCaller's goal: ${input.goal}\nKeys pressed so far: ${input.pressedSoFar.join(", ") || "none"}\nThe last menu: ${input.lastMenu?.length ? input.lastMenu.map((o) => `${o.keys} ${o.label}`).join("; ") : "none yet"}\nThe line just said: "${input.heard}"`,
         },
       ],
     },
@@ -97,7 +99,7 @@ export async function summarise(
   const res = await withFallback(model, (p) => p.client.chat.completions.create({
     model: p.decisionModel,
     temperature: 0,
-    max_tokens: 400,
+    max_tokens: 1500,
     response_format: { type: "json_object" },
     messages: [
       { role: "system", content: SUMMARY_SYSTEM },
