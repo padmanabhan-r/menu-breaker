@@ -1066,3 +1066,105 @@ a {
 .now[data-flood] .mb-avatar {
   background: rgba(255, 255, 255, 0.45);
 }
+
+/* ── Home fits one window ────────────────────────────────────────────────────────────────────────────── */
+/* The whole home page, form and map, sits inside a single window: type and the map scale with its height. */
+
+.page.home {
+  height: 100dvh;
+}
+.page.home .topbar {
+  min-height: 56px;
+}
+.home-board {
+  min-height: 0;
+  padding-block: clamp(4px, 1.6vh, 20px) clamp(12px, 2.4vh, 28px);
+}
+.home-intro {
+  gap: clamp(10px, 1.8vh, 18px);
+}
+.home-title {
+  font-size: clamp(30px, min(4.2vw, 6vh), 56px);
+  line-height: 1.02;
+}
+.lede {
+  font-size: clamp(16px, min(1.4vw, 2.2vh), 18px);
+}
+.home .start {
+  gap: clamp(8px, 1.3vh, 12px);
+  padding: clamp(14px, 2.2vh, 22px);
+}
+.home .start-goal {
+  padding: 10px 14px;
+}
+.start-sample {
+  margin-top: 0;
+}
+
+@media (min-width: 960px) {
+  .home-board {
+    align-items: center;
+    padding-top: clamp(4px, 1.6vh, 20px);
+  }
+  .home-map {
+    position: static;
+    height: 100%;
+    max-height: calc(100dvh - 56px - 3vh);
+    justify-content: center;
+  }
+  .home-map .map-panel {
+    flex: 0 1 auto;
+    min-height: 0;
+    overflow: hidden;
+    mask-image: none;
+  }
+  /* A smaller map: tighter steps, smaller nodes, a smaller queue stop. */
+  .home-map .map {
+    padding: clamp(14px, 2.6vh, 28px) clamp(12px, 2vw, 28px);
+  }
+  .home-map .map-flow,
+  .home-map .map-level,
+  .home-map .map-start {
+    gap: clamp(20px, 4vh, 40px);
+  }
+  .home-map .map-pill {
+    padding: 7px 20px;
+    font-size: 15px;
+  }
+  .home-map .map-node {
+    padding: clamp(9px, 1.5vh, 14px) 20px;
+    border-radius: 14px;
+    font-size: 15px;
+  }
+  .home-map .map-stop {
+    width: clamp(84px, 12vh, 112px);
+    box-shadow: 0 0 0 3px var(--ground), 0 0 0 5px var(--mint), 0 10px 28px rgba(0, 0, 0, 0.4);
+  }
+  .home-map .map-stop::after {
+    inset: -12px;
+    border-width: 2px;
+  }
+  .home-map .map-stop span {
+    font-size: 12px;
+  }
+  .home-map .map-stop small {
+    font-size: clamp(16px, 2.4vh, 20px);
+  }
+  .home-map figcaption {
+    font-size: 13px;
+  }
+}
+
+/* On a phone the preview map goes: the form and the sample call fit the screen, and the sample shows the map. */
+@media (max-width: 959px) {
+  .page.home {
+    height: auto;
+    min-height: 100dvh;
+  }
+  .home-map {
+    display: none;
+  }
+  .home-title {
+    font-size: clamp(30px, 8.4vw, 40px);
+  }
+}

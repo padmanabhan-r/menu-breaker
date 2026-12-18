@@ -548,7 +548,7 @@ function StartCall({
       <textarea
         id="goal"
         className="start-goal"
-        rows={3}
+        rows={2}
         maxLength={300}
         placeholder={GOAL_HINT}
         value={goal}
@@ -691,7 +691,7 @@ export function App() {
             <MenuMap map={DEMO_MAP} clock="12:40" />
           </div>
           <figcaption>
-            A sample call, on hold after two menus. The lit line is the way through; the dashed ones are the options
+            A sample call, in the queue after two menus. The lit line is the way through; the dashed ones are the options
             it skipped.
           </figcaption>
         </figure>

@@ -192,7 +192,7 @@ export function MenuMap({ map, clock, live = true }: { map: CallMap; clock?: str
         return (
           <div className="map-row" key={i}>
             <div className="map-stop map-hold" data-node={i} {...current(i)}>
-              <span>On hold</span>
+              <span>In queue</span>
               {clock && i === last ? <small>{clock}</small> : null}
             </div>
           </div>
