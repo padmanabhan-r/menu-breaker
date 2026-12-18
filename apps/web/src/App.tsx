@@ -425,6 +425,12 @@ function CallView({
         </section>
 
         <section className="now" data-flood={person || undefined}>
+          {current && !stale ? (
+            <span className="drawn" data-live={current.streaming || undefined} title="This panel is written by the AI for this moment of the call, and drawn as it arrives.">
+              <span className="drawn-dot" aria-hidden />
+              {current.streaming ? "AI is drawing this screen" : "Drawn live by AI"}
+            </span>
+          ) : null}
           <div className="status" aria-live="polite" hidden={stale}>
             <div className="status-slot" ref={setStatusEl} />
             <div className="status-fallback mb-header" data-tone="neutral">
@@ -733,7 +739,8 @@ function Landing() {
           </h1>
           <p className="lede">
             It calls the company, presses the keys in its phone menu, waits through the hold music, and brings you in
-            the moment a real person answers.
+            the moment a real person answers. Every screen on the call is drawn live by AI from what's happening on the
+            line.
           </p>
           <button type="button" className="land-sample" onClick={() => begin(sampleCall(), "sample")}>
             Try a sample call

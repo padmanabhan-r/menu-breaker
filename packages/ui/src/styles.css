@@ -24,33 +24,33 @@
 
 :root {
   /* The board: a dark charcoal ground under a faint grid, where the call's map is drawn. */
-  --ground: #15171a;
-  --panel: #1c1f23;
-  --panel-2: #23272c;
-  --grid: rgba(255, 255, 255, 0.045);
-  --edge: rgba(255, 255, 255, 0.1);
+  --ground: #140d0a;
+  --panel: #1d1410;
+  --panel-2: #261a14;
+  --grid: rgba(255, 243, 225, 0.045);
+  --edge: rgba(255, 243, 225, 0.11);
   /* Nodes on the map: chalk white with near-black type. */
-  --node: #f2f3ef;
-  --on-node: #121417;
-  /* Mint: the way through. The lit path, the step the call is at, the one thing to do now. */
-  --mint: #3ddc84;
-  --mint-press: #2fc472;
-  --on-mint: #06140c;
-  --glow: rgba(61, 220, 132, 0.45);
+  --node: #fff3e1;
+  --on-node: #140d0a;
+  /* Flame (named mint in code): the way through. The lit path, the step the call is at, the one thing to do now. */
+  --mint: #ff5a1f;
+  --mint-press: #e8461a;
+  --on-mint: #140d0a;
+  --glow: rgba(255, 90, 31, 0.45);
   /* Text and surfaces the generated screens use. Re-set inside the person flood (app.css). */
   --sheet: var(--panel-2);
-  --ink: #f1f3ef;
-  --ink-2: #c4c9c2;
-  --ink-3: #8e948d;
-  --wash: #2a2f35;
-  --wash-2: #3a4047;
-  --rule: rgba(255, 255, 255, 0.09);
-  --accent-ink: #84efb2;
-  --option-chosen: rgba(61, 220, 132, 0.12);
+  --ink: #fff3e1;
+  --ink-2: #e6d3bd;
+  --ink-3: #a8907c;
+  --wash: #2e211a;
+  --wash-2: #413026;
+  --rule: rgba(255, 243, 225, 0.09);
+  --accent-ink: #ffb48f;
+  --option-chosen: rgba(255, 90, 31, 0.14);
   --alert: #ff9384;
   --alert-wash: rgba(255, 120, 100, 0.13);
-  --warn-wash: rgba(255, 196, 64, 0.12);
-  --warn-ink: #ffd98a;
+  --warn-wash: rgba(255, 197, 49, 0.12);
+  --warn-ink: #ffc531;
 
   --font: "Figtree", system-ui, -apple-system, "Segoe UI", sans-serif;
   --radius-sheet: 24px;
@@ -389,7 +389,7 @@
 .mb-answer-input:focus-visible {
   outline: none;
   border-color: var(--mint);
-  box-shadow: 0 0 0 3px rgba(61, 220, 132, 0.35);
+  box-shadow: 0 0 0 3px rgba(255, 90, 31, 0.35);
 }
 .mb-answer-sent {
   margin: 0;
