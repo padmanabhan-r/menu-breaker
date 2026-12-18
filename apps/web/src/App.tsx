@@ -426,9 +426,13 @@ function CallView({
 
         <section className="now" data-flood={person || undefined}>
           {current && !stale ? (
-            <span className="drawn" data-live={current.streaming || undefined} title="This panel is written by the AI for this moment of the call, and drawn as it arrives.">
+            <span className="drawn" data-live={current.streaming || undefined} title={
+                kind === "sample"
+                  ? "A sample in the same screen language the AI writes on a real call."
+                  : "This panel is written by the AI for this moment of the call, and drawn as it arrives."
+              }>
               <span className="drawn-dot" aria-hidden />
-              {current.streaming ? "AI is drawing this screen" : "Drawn live by AI"}
+              {kind === "sample" ? "Sample screen" : current.streaming ? "AI is drawing this screen" : "Drawn live by AI"}
             </span>
           ) : null}
           <div className="status" aria-live="polite" hidden={stale}>
@@ -809,6 +813,7 @@ function hostOf(url: string): string {
 
 const REASON_EXAMPLE = "Charged twice, need a refund";
 const OTHER = "__other__";
+const PRACTICE_GOAL = "My phone bill went up by $20 this month and I don't know why";
 const AGREE_TEXT =
   "An AI assistant runs this call for you. It listens to the company's menu, presses keys, and tells the person who answers that it's an automated assistant calling for a customer. It's new, so it can make mistakes. You can listen in, and end the call at any time.";
 
@@ -906,7 +911,40 @@ function NewCall() {
           </div>
         ) : server && !canCall ? (
           <div className="banner">
-            <p>Real calls are switched off on this server right now. The sample call shows how one goes.</p>
+            {server.up ? (
+              <p>
+                Real calls are switched off on this server. Try the practice line instead: Cedar Mobile, a made-up
+                company the app plays itself, with a real menu and a hold queue. The assistant working it is live.
+              </p>
+            ) : (
+              <p>The call server isn't answering right now, so calls can't start. The sample call still shows how one goes.</p>
+            )}
+            {server.up ? (
+              <button
+                type="button"
+                className="mb-button"
+                data-variant="primary"
+                disabled={starting}
+                onClick={async () => {
+                  askToNotify();
+                  setStarting(true);
+                  setError(null);
+                  try {
+                    begin(await startCall({ goal: reason.trim() || PRACTICE_GOAL, line: "practice" }), "practice");
+                  } catch (err) {
+                    setError(err instanceof Error ? err.message : "The call could not be started.");
+                    setStarting(false);
+                  }
+                }}
+              >
+                {starting ? "Calling…" : "Call the practice line"}
+              </button>
+            ) : null}
+            {error ? (
+              <p className="form-error" role="alert">
+                {error}
+              </p>
+            ) : null}
           </div>
         ) : (
           <form className="call-form" onSubmit={submit} noValidate>

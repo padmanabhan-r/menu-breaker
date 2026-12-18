@@ -545,7 +545,8 @@ a {
 
 .hold {
   display: grid;
-  grid-template-columns: 1fr auto;
+  /* The clock keeps its width; the sound bars take what is left and drop the ones that don't fit. */
+  grid-template-columns: auto minmax(0, 1fr);
   align-items: end;
   gap: 2px 16px;
   padding: 16px 18px 18px;
@@ -569,11 +570,15 @@ a {
 .wave {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
+  min-width: 0;
+  overflow: hidden;
   gap: 3px;
   height: 52px;
   padding-bottom: 6px;
 }
 .wave i {
+  flex: none;
   width: 4px;
   height: 100%;
   border-radius: 2px;
@@ -1757,10 +1762,9 @@ select.field-input {
   position: relative;
 }
 .drawn {
-  position: absolute;
-  top: 14px;
-  right: 18px;
-  z-index: 1;
+  /* In the flow, above the screen, so a long title never runs under it. */
+  align-self: flex-end;
+  margin: -6px -4px -8px 0;
   display: inline-flex;
   align-items: center;
   gap: 7px;
