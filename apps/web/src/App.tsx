@@ -616,6 +616,7 @@ function SampleCard() {
 function Shell({ route, children }: { route: Route; children: ReactNode }) {
   const wide = useMedia(WIDE);
   const live = useLiveCall();
+  const { begin } = useCalls();
   const here = (names: Route["name"][]) => (names.includes(route.name) ? "page" : undefined);
   if (wide) {
     return (
@@ -660,6 +661,9 @@ function Shell({ route, children }: { route: Route; children: ReactNode }) {
     <div className="shell shell-phone">
       <header className="phone-bar">
         <Brand />
+        <button type="button" className="phone-sample" onClick={() => begin(sampleCall(), "sample")}>
+          Try a sample call
+        </button>
       </header>
       <div className="shell-main">{children}</div>
       <nav className="tabs" aria-label="App">
@@ -796,7 +800,7 @@ function hostOf(url: string): string {
   }
 }
 
-const REASON_EXAMPLE = "Charged twice for my booking, need a refund";
+const REASON_EXAMPLE = "Charged twice, need a refund";
 const OTHER = "__other__";
 const AGREE_TEXT =
   "An AI assistant runs this call for you. It listens to the company's menu, presses keys, and tells the person who answers that it's an automated assistant calling for a customer. It's new, so it can make mistakes. You can listen in, and end the call at any time.";
