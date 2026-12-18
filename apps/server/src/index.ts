@@ -22,6 +22,7 @@ import { CallSession } from "./session";
 import { findCompany, lookupAvailable } from "./lookup";
 import { SimulatedLine } from "./line/simulated";
 import { voiceAvailable } from "./voice";
+import { COMPANIES, display, listedCompany } from "./companies";
 import { TwilioLine, twilioConfig, twilioLines } from "./line/twilio";
 import type { Line } from "./line/types";
 
@@ -94,6 +95,9 @@ app.get("/api/health", async () => ({
   lookup: lookupAvailable(),
 }));
 
+/** The listed companies, for the page's picker. */
+app.get("/api/companies", async () => COMPANIES.map((c) => ({ id: c.id, name: c.name, short: c.short, kind: c.kind, display: display(c.number) })));
+
 app.post<{ Body: { name?: unknown; goal?: unknown } }>("/api/lookup", async (req, reply) => {
   if (!lookupAvailable()) return reply.code(503).send({ error: "Company lookup is not set up on this server." });
   const name = typeof req.body?.name === "string" ? req.body.name.trim().slice(0, 60) : "";
@@ -117,7 +121,7 @@ app.get<{ Querystring: { key?: string } }>("/api/live-key", async (req) => ({ ok
 interface StartBody {
   goal?: unknown;
   line?: unknown;
-  company?: { name?: unknown; number?: unknown };
+  company?: { id?: unknown; name?: unknown; number?: unknown };
 }
 
 app.post<{ Body: StartBody }>("/api/calls", async (req, reply) => {
@@ -137,8 +141,10 @@ app.post<{ Body: StartBody }>("/api/calls", async (req, reply) => {
   } else if (req.body?.line === "phone") {
     if (!phone) return reply.code(503).send({ error: "Real calls are not set up on this server." });
     if (!keyOk(req.headers["x-mb-key"])) return reply.code(403).send({ error: "Real calls need the owner's key." });
-    const name = typeof req.body.company?.name === "string" ? req.body.company.name.trim().slice(0, 60) : "";
-    const number = typeof req.body.company?.number === "string" ? req.body.company.number.replace(/[^\d+]/g, "") : "";
+    // A listed company is called on its known number; any other is the owner's to type.
+    const listed = listedCompany(req.body.company?.id);
+    const name = listed?.name ?? (typeof req.body.company?.name === "string" ? req.body.company.name.trim().slice(0, 60) : "");
+    const number = listed?.number ?? (typeof req.body.company?.number === "string" ? req.body.company.number.replace(/[^\d+]/g, "") : "");
     if (!name) return reply.code(400).send({ error: "Which company should it call?" });
     if (!dialable(number)) {
       return reply.code(400).send({ error: "Only US and Canadian toll-free numbers can be called, written like +18005551234." });

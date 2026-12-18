@@ -8,7 +8,25 @@ import type { CallSource } from "./sample/replay";
 export interface StartRequest {
   goal: string;
   line: "practice" | "phone";
-  company?: { name: string; number: string };
+  company?: { id: string } | { name: string; number: string };
+}
+
+/** A company the assistant has been tried on, from the server's list. */
+export interface ListedCompany {
+  id: string;
+  name: string;
+  short: string;
+  kind: string;
+  display: string;
+}
+
+export async function listedCompanies(): Promise<ListedCompany[]> {
+  try {
+    const r = await fetch("/api/companies");
+    return r.ok ? ((await r.json()) as ListedCompany[]) : [];
+  } catch {
+    return [];
+  }
 }
 
 /** The owner's key for real calls: taken once from ?key= and kept in this browser. */

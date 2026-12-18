@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { CallAudio, RecordedCall, type CallSound } from "./listen";
+import { askToNotify, personAnswered } from "./alert";
 import { Renderer } from "@openuidev/react-lang";
 import { library, StatusTarget } from "@mb/ui";
 import type { CallEvent, CallMoment, CallOutcome, FailDetail, PageAction, ServerMessage } from "@mb/protocol";
 import { SAMPLE_LINES, sampleCall, type CallSource, type Connection } from "./sample/replay";
-import { lookupCompany, ownerKey, startCall, type FoundCompany } from "./live";
+import { listedCompanies, lookupCompany, ownerKey, startCall, type FoundCompany, type ListedCompany } from "./live";
 import { buildMap, type CallMap } from "./map";
 import { MenuMap } from "./MenuMap";
 
@@ -214,6 +215,9 @@ function CallView({ source, kind, onClose }: { source: CallSource; kind: Kind; o
   // Listening in, until you join: a real call and the practice line send their own audio; the sample plays its
   // recordings.
   const handedOver = ended || state.events.some((e) => e.type === "user_joined");
+  // A person on the line and you not yet on it: chime, flash the tab and notify until you join or the call ends.
+  const waitingForYou = !handedOver && state.events.some((e) => e.type === "person_detected");
+  useEffect(() => (waitingForYou ? personAnswered(null, call.company) : undefined), [waitingForYou]); // eslint-disable-line react-hooks/exhaustive-deps
   const [listening, setListening] = useState(false);
   const spoken = useRef<CallSound | null>(null);
   const heardUpTo = useRef(0);
@@ -489,6 +493,15 @@ function StartCall({
   const [error, setError] = useState<string | null>(null);
   const [found, setFound] = useState<FoundCompany | null>(null);
   const [finding, setFinding] = useState(false);
+  const [companies, setCompanies] = useState<ListedCompany[]>([]);
+  /** A listed company's id, or "other" for one typed in. */
+  const [pick, setPick] = useState("");
+  useEffect(() => {
+    void listedCompanies().then((list) => {
+      setCompanies(list);
+      setPick((p) => p || list[0]?.id || "other");
+    });
+  }, []);
   const find = async () => {
     if (company.trim().length < 2) {
       setError("Type the company's name first.");
@@ -509,13 +522,14 @@ function StartCall({
   };
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
+    askToNotify();
     setBusy(true);
     setError(null);
     try {
       const source = await startCall({
         goal: goal.trim() || GOAL_HINT,
         line,
-        company: line === "phone" ? { name: company.trim(), number: number.trim() } : undefined,
+        company: line !== "phone" ? undefined : pick === "other" ? { name: company.trim(), number: number.trim() } : { id: pick },
       });
       onStart(source, line);
     } catch (err) {
@@ -555,69 +569,91 @@ function StartCall({
       />
       {line === "phone" ? (
         <div className="start-company">
-          <label className="start-field">
-            <span className="start-label">Company</span>
-            <span className="start-row">
+          <span className="start-label" id="who">
+            Who to call
+          </span>
+          <div className="pick" role="radiogroup" aria-labelledby="who">
+            {companies.map((c) => (
+              <button key={c.id} type="button" role="radio" aria-checked={pick === c.id} className="pick-item" onClick={() => setPick(c.id)}>
+                {c.short}
+              </button>
+            ))}
+            {phone ? (
+              <button type="button" role="radio" aria-checked={pick === "other"} className="pick-item" onClick={() => setPick("other")}>
+                Another company
+              </button>
+            ) : null}
+          </div>
+          {companies.find((c) => c.id === pick) ? (
+            <p className="pick-line">
+              {companies.find((c) => c.id === pick)!.name} · <strong>{companies.find((c) => c.id === pick)!.display}</strong>
+            </p>
+          ) : null}
+          {pick === "other" ? (
+            <>
+            <label className="start-field">
+              <span className="start-label">Company</span>
+              <span className="start-row">
+                <input
+                  className="start-input"
+                  value={company}
+                  onChange={(e) => {
+                    setCompany(e.target.value);
+                    setFound(null);
+                  }}
+                  placeholder="Delta Air Lines"
+                  required
+                />
+                {lookup ? (
+                  <button type="button" className="mb-button start-find" data-variant="secondary" onClick={find} disabled={finding}>
+                    {finding ? "Looking…" : "Find its number"}
+                  </button>
+                ) : null}
+              </span>
+            </label>
+            {finding ? <p className="start-line">Searching the web for {company.trim()}'s customer-service line…</p> : null}
+            {found ? (
+              <div className="found" aria-live="polite">
+                <p className="found-number">
+                  <strong>{found.display}</strong> <span>{found.label}</span>
+                </p>
+                {found.hours ? <p className="found-hours">{found.hours}</p> : null}
+                <p className="found-source">
+                  Found on{" "}
+                  <a href={found.source.url} target="_blank" rel="noreferrer">
+                    {hostOf(found.source.url)}
+                  </a>
+                  . Check it before you call.
+                </p>
+                {found.others.length ? (
+                  <ul className="found-others">
+                    {found.others.map((o) => (
+                      <li key={o.display}>
+                        <button type="button" onClick={() => setNumber(`+1${o.display.replace(/\D/g, "")}`)}>
+                          {o.display} <span>{o.label}</span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+              </div>
+            ) : null}
+            <label className="start-field">
+              <span className="start-label">Its toll-free number</span>
               <input
                 className="start-input"
-                value={company}
-                onChange={(e) => {
-                  setCompany(e.target.value);
-                  setFound(null);
-                }}
-                placeholder="Delta Air Lines"
+                value={number}
+                onChange={(e) => setNumber(e.target.value)}
+                placeholder="+18005551234"
+                inputMode="tel"
+                autoComplete="off"
                 required
               />
-              {lookup ? (
-                <button type="button" className="mb-button start-find" data-variant="secondary" onClick={find} disabled={finding}>
-                  {finding ? "Looking…" : "Find its number"}
-                </button>
-              ) : null}
-            </span>
-          </label>
-          {finding ? <p className="start-line">Searching the web for {company.trim()}'s customer-service line…</p> : null}
-          {found ? (
-            <div className="found" aria-live="polite">
-              <p className="found-number">
-                <strong>{found.display}</strong> <span>{found.label}</span>
-              </p>
-              {found.hours ? <p className="found-hours">{found.hours}</p> : null}
-              <p className="found-source">
-                Found on{" "}
-                <a href={found.source.url} target="_blank" rel="noreferrer">
-                  {hostOf(found.source.url)}
-                </a>
-                . Check it before you call.
-              </p>
-              {found.others.length ? (
-                <ul className="found-others">
-                  {found.others.map((o) => (
-                    <li key={o.display}>
-                      <button type="button" onClick={() => setNumber(`+1${o.display.replace(/\D/g, "")}`)}>
-                        {o.display} <span>{o.label}</span>
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              ) : null}
-            </div>
+            </label>
+            </>
           ) : null}
-          <label className="start-field">
-            <span className="start-label">Its toll-free number</span>
-            <input
-              className="start-input"
-              value={number}
-              onChange={(e) => setNumber(e.target.value)}
-              placeholder="+18005551234"
-              inputMode="tel"
-              autoComplete="off"
-              required
-            />
-          </label>
           <p className="start-line">
-            {phone
-              ? "A real call from Menu Breaker's number. It says it is an automated assistant, then rings your phone when a person answers."
-              : "Finding the number works for anyone. Real calls are placed only by the owner of this server; the practice line works the same way."}
+            {phone ? "It says it's an automated assistant, and rings you when a person answers." : "Real calls are placed by this server's owner for now."}
           </p>
         </div>
       ) : (
@@ -667,7 +703,7 @@ export function App() {
           <h1 className="home-title">It calls the company. You join when a person answers.</h1>
           <p className="lede">
             Menu Breaker works the phone menu, sits through the hold music, and rings you the moment a real person
-            picks up. Every screen is drawn live from what is happening on the call.
+            picks up. <span className="lede-more">Every screen is drawn live from what is happening on the call.</span>
           </p>
           {server?.up ? (
             <>
