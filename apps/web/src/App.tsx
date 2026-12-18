@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
-import { CallAudio, RecordedCall, SpokenCall, type CallSound } from "./listen";
+import { CallAudio, RecordedCall, type CallSound } from "./listen";
 import { Renderer } from "@openuidev/react-lang";
 import { library, StatusTarget } from "@mb/ui";
 import type { CallEvent, CallMoment, CallOutcome, FailDetail, PageAction, ServerMessage } from "@mb/protocol";
@@ -211,15 +211,16 @@ function CallView({ source, kind, onClose }: { source: CallSource; kind: Kind; o
   const now = useNow(!ended && connection !== "lost");
   const call = readCall(state.events, now);
 
-  // Listening in, until you join: a real call plays its own audio, the sample its recorded sound, and the practice
-  // line is read aloud by the browser.
+  // Listening in, until you join: a real call and the practice line send their own audio; the sample plays its
+  // recordings.
   const handedOver = ended || state.events.some((e) => e.type === "user_joined");
   const [listening, setListening] = useState(false);
   const spoken = useRef<CallSound | null>(null);
   const heardUpTo = useRef(0);
   useEffect(() => {
     if (!listening || handedOver) return;
-    if (kind === "phone") {
+    // Real calls and the practice line send their own audio; the sample plays its recordings.
+    if (kind === "phone" || kind === "practice") {
       const audio = new CallAudio();
       source.listen?.((track, data) => audio.play(track, data));
       return () => {
@@ -227,7 +228,7 @@ function CallView({ source, kind, onClose }: { source: CallSource; kind: Kind; o
         audio.close();
       };
     }
-    const s = kind === "sample" ? new RecordedCall(SAMPLE_LINES, state.events) : new SpokenCall();
+    const s = new RecordedCall(SAMPLE_LINES, state.events);
     spoken.current = s;
     return () => {
       spoken.current = null;

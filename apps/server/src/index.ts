@@ -21,6 +21,7 @@ import { dialable as dialRule } from "./line/dial-rules";
 import { CallSession } from "./session";
 import { findCompany, lookupAvailable } from "./lookup";
 import { SimulatedLine } from "./line/simulated";
+import { voiceAvailable } from "./voice";
 import { TwilioLine, twilioConfig, twilioLines } from "./line/twilio";
 import type { Line } from "./line/types";
 
@@ -89,6 +90,7 @@ app.get("/api/health", async () => ({
   running: running(),
   max: MAX_RUNNING,
   phone: Boolean(phone),
+  voice: voiceAvailable(),
   lookup: lookupAvailable(),
 }));
 
@@ -131,7 +133,7 @@ app.post<{ Body: StartBody }>("/api/calls", async (req, reply) => {
     if (!practiceAllowed(req.ip)) {
       return reply.code(429).send({ error: "That's a lot of practice calls from here. Try again in an hour, or watch the sample." });
     }
-    line = new SimulatedLine();
+    line = new SimulatedLine(undefined, 1, voiceAvailable());
   } else if (req.body?.line === "phone") {
     if (!phone) return reply.code(503).send({ error: "Real calls are not set up on this server." });
     if (!keyOk(req.headers["x-mb-key"])) return reply.code(403).send({ error: "Real calls need the owner's key." });

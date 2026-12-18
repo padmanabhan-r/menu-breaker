@@ -1,9 +1,9 @@
 /**
  * Listening in on a call from the page.
  *
- * A real call sends its audio as it happens (8 kHz μ-law, 100 ms pieces, the company and the assistant apart), and
- * each side is queued on its own timeline so the two play over each other the way they happened. The practice line
- * and the sample have no real audio, so the browser reads their words aloud and plays the key tones itself.
+ * A real call and the practice line send their audio as it happens (8 kHz μ-law, 100 ms pieces, the company and the
+ * assistant apart), and each side is queued on its own timeline so the two play over each other the way they
+ * happened. The sample plays its own recordings.
  */
 import type { AudioTrack, CallEvent } from "@mb/protocol";
 
@@ -61,18 +61,6 @@ const DTMF: Record<string, [number, number]> = {
   "*": [941, 1209], "0": [941, 1336], "#": [941, 1477],
 };
 
-/** English voices the browser has, the natural-sounding ones first and the novelty ones left out. */
-const NOVELTY = /albert|bad news|bahh|bells|boing|bubbles|cellos|good news|jester|organ|superstar|trinoids|whisper|wobble|zarvox|fred|junior|ralph|kathy|grandma|grandpa|rocko|shelley|flo\b|eddy|reed|sandy/i;
-function goodVoices(): SpeechSynthesisVoice[] {
-  const rank = (v: SpeechSynthesisVoice) =>
-    (/premium|enhanced|natural|neural/i.test(v.name) ? 0 : /google|samantha|daniel|karen|moira|serena|ava|allison|susan/i.test(v.name) ? 1 : 2) +
-    (v.lang === "en-US" ? 0 : 0.5);
-  return speechSynthesis
-    .getVoices()
-    .filter((v) => v.lang.startsWith("en") && !NOVELTY.test(v.name))
-    .sort((a, b) => rank(a) - rank(b));
-}
-
 /** The sounds of a call that has no audio of its own: what each side says, key tones, ringing and hold music. */
 export interface CallSound {
   event(e: CallEvent): void;
@@ -95,36 +83,6 @@ function tones(ctx: AudioContext, keys: string): void {
       o.stop(t + 0.14);
     }
     t += 0.22;
-  }
-}
-
-/** Reads a practice call aloud: the line in one voice, the assistant in another, key presses as their tones. */
-export class SpokenCall implements CallSound {
-  private ctx: AudioContext | null = null;
-  private voices: SpeechSynthesisVoice[] = [];
-
-  constructor() {
-    const load = () => (this.voices = goodVoices());
-    load();
-    speechSynthesis.addEventListener?.("voiceschanged", load);
-  }
-
-  event(e: CallEvent): void {
-    if (e.type === "line_said") this.say(e.text, e.speaker);
-    else if (e.type === "key_pressed") tones((this.ctx ??= new AudioContext()), e.keys);
-  }
-
-  private say(text: string, who: "line" | "person" | "assistant"): void {
-    const u = new SpeechSynthesisUtterance(text);
-    // Two different voices when the browser has them, so the line and the assistant are easy to tell apart.
-    const voice = who === "assistant" ? (this.voices[1] ?? this.voices[0]) : this.voices[0];
-    if (voice) u.voice = voice;
-    speechSynthesis.speak(u);
-  }
-
-  close(): void {
-    speechSynthesis.cancel();
-    void this.ctx?.close();
   }
 }
 
