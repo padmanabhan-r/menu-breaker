@@ -960,7 +960,7 @@ function NewCall() {
                           <li key={o.display}>
                             <button type="button" role="radio" aria-checked={number === e164} className="found-item" onClick={() => setNumber(e164)}>
                               <strong>{o.display}</strong>
-                              <span>{o.label}</span>
+                              <span>{o.label.charAt(0).toUpperCase() + o.label.slice(1)}</span>
                             </button>
                           </li>
                         );
