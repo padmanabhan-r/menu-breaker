@@ -2,6 +2,7 @@ import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { CallAudio, RecordedCall, type CallSound } from "./listen";
 import { askToNotify, personAnswered } from "./alert";
 import { BrowserJoin } from "./join";
+import { forgetPastCalls, pastCalls, pastCallSource, savePastCall, type PastCall } from "./history";
 import { Renderer } from "@openuidev/react-lang";
 import { library, StatusTarget } from "@mb/ui";
 import type { CallEvent, CallMoment, CallOutcome, FailDetail, PageAction, ServerMessage } from "@mb/protocol";
@@ -257,6 +258,21 @@ function CallView({ source, kind, onClose }: { source: CallSource; kind: Kind; o
   const last = lines.at(-1);
   if (current?.moment === "person" && last?.type === "line_said" && last.speaker === "person") lines = lines.slice(0, -1);
 
+  // A finished practice or real call is kept in this browser, and kept up to date until its last screen is drawn.
+  useEffect(() => {
+    if (!ended || source.past || kind === "sample" || !state.events.length) return;
+    const planned = state.events.find((e) => e.type === "call_planned");
+    savePastCall({
+      id: state.events[0]!.callId,
+      kind,
+      company: call.company,
+      goal: planned?.type === "call_planned" ? planned.goal : "",
+      at: state.events[0]!.at,
+      events: state.events,
+      screen: current && !current.streaming ? { moment: current.moment, text: current.text } : null,
+    });
+  }, [ended, current?.moment, current?.streaming]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const map = buildMap(state.events);
   const onHold = call.stage === 2;
   // A person is waiting for you until you join; after that the panel stops shouting and just says you're on.
@@ -274,9 +290,9 @@ function CallView({ source, kind, onClose }: { source: CallSource; kind: Kind; o
         </button>
         <div className="topbar-title">
           <span className="company">{call.company || "Menu Breaker"}</span>
-          {kind !== "phone" ? <span className="tag">{kind === "sample" ? "Sample" : "Practice"}</span> : null}
+          {source.past ? <span className="tag">Past call</span> : kind !== "phone" ? <span className="tag">{kind === "sample" ? "Sample" : "Practice"}</span> : null}
         </div>
-        {!handedOver ? (
+        {!handedOver && !source.past ? (
           <button
             type="button"
             className="listen"
@@ -696,13 +712,73 @@ function StartCall({
   );
 }
 
+/** This browser's past calls: tap one to open its map, transcript and outcome again. */
+function PastCalls({ onOpen, onClose }: { onOpen: (c: PastCall) => void; onClose: () => void }) {
+  const [list, setList] = useState(pastCalls);
+  const outcome = (c: PastCall) => {
+    const end = c.events.find((e) => e.type === "call_ended");
+    if (!end || end.type !== "call_ended") return "Not finished";
+    return end.outcome === "joined" ? "You joined" : end.outcome === "hung_up" ? "Hung up" : end.outcome === "missed" ? "Missed" : "Didn't connect";
+  };
+  return (
+    <div className="page past">
+      <header className="topbar">
+        <button type="button" className="back" onClick={onClose} aria-label="Back to Menu Breaker">
+          <svg viewBox="0 0 24 24" aria-hidden>
+            <path d="M15 5l-7 7 7 7" />
+          </svg>
+        </button>
+        <div className="topbar-title">
+          <span className="company">Past calls</span>
+        </div>
+      </header>
+      <main className="past-list">
+        {list.length ? (
+          <>
+            <ul>
+              {list.map((c) => (
+                <li key={c.id}>
+                  <button type="button" className="past-item" onClick={() => onOpen(c)}>
+                    <strong>{c.company}</strong>
+                    <span className="past-goal">{c.goal}</span>
+                    <span className="past-meta">
+                      {new Date(c.at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })} · {c.kind === "practice" ? "Practice" : "Real call"} ·{" "}
+                      {outcome(c)}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+            <button
+              type="button"
+              className="mb-button past-forget"
+              data-variant="secondary"
+              onClick={() => {
+                forgetPastCalls();
+                setList([]);
+              }}
+            >
+              Forget these calls
+            </button>
+          </>
+        ) : (
+          <p className="fine">No calls yet. Each practice or real call you finish is kept here, in this browser only.</p>
+        )}
+      </main>
+    </div>
+  );
+}
+
 export function App() {
+  const [past, setPast] = useState(false);
   const [call, setCall] = useState<{ source: CallSource; kind: Kind } | null>(() =>
     new URLSearchParams(window.location.search).has("sample") ? { source: sampleCall(), kind: "sample" } : null,
   );
   const server = useServer();
 
   if (call) return <CallView source={call.source} kind={call.kind} onClose={() => setCall(null)} />;
+  if (past) return <PastCalls onOpen={(c) => setCall({ source: pastCallSource(c), kind: c.kind })} onClose={() => setPast(false)} />;
+  const kept = pastCalls().length;
 
   const sample = () => setCall({ source: sampleCall(), kind: "sample" });
 
@@ -717,6 +793,11 @@ export function App() {
           </svg>
           Menu Breaker
         </span>
+        {kept ? (
+          <button type="button" className="past-link" onClick={() => setPast(true)}>
+            Past calls <span>{kept}</span>
+          </button>
+        ) : null}
       </header>
       <main className="home-board">
         <section className="home-intro">

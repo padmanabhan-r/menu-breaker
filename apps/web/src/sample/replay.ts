@@ -67,6 +67,8 @@ export interface CallSource {
   act(action: PageAction): void;
   /** A real call that rings this page, not a phone, when a person answers. */
   joinsHere?: boolean;
+  /** A finished call opened again from this browser's past calls: nothing on it can change. */
+  past?: boolean;
   /** Real call audio for listening in, when the call has any. The sample and the practice line leave it out. */
   listen?(sink: ((track: AudioTrack, data: string) => void) | null): void;
   stop(): void;

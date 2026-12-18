@@ -429,7 +429,7 @@ a {
   place-items: center;
   align-content: center;
   gap: 2px;
-  width: clamp(116px, 16vw, 150px);
+  width: clamp(92px, 10vw, 118px);
   aspect-ratio: 1;
   border-radius: 50%;
   background: var(--node);
@@ -439,20 +439,20 @@ a {
   animation: node-in 600ms var(--ease-out) both;
 }
 .map-stop span {
-  font-size: clamp(16px, 2vw, 19px);
+  font-size: clamp(13px, 1.4vw, 15px);
   font-weight: 900;
   letter-spacing: 0.02em;
   text-transform: uppercase;
 }
 .map-stop small {
-  font-size: clamp(20px, 2.6vw, 26px);
+  font-size: clamp(17px, 2vw, 21px);
   font-weight: 900;
   font-variant-numeric: tabular-nums;
 }
 .map-stop::after {
   content: "";
   position: absolute;
-  inset: -20px;
+  inset: -14px;
   border-radius: 50%;
   border: 3px dotted rgba(61, 220, 132, 0.7);
   opacity: 0;
@@ -1238,4 +1238,79 @@ a {
   width: 18px;
   height: 18px;
   accent-color: var(--mint);
+}
+
+/* Past calls: a link in the home bar, and a plain list. */
+.past-link {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 0 14px;
+  border: 1px solid var(--edge);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--ink);
+  font: 700 14px/1 var(--font);
+  cursor: pointer;
+}
+.past-link span {
+  min-width: 22px;
+  padding: 3px 6px;
+  border-radius: 999px;
+  background: var(--wash-2);
+  font-size: 12px;
+  text-align: center;
+}
+.past-list {
+  width: 100%;
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 8px clamp(16px, 4vw, 40px) 40px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.past-list ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.past-item {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 14px 18px;
+  border: 1.5px solid var(--edge);
+  border-radius: var(--radius-sheet);
+  background: var(--panel);
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.past-item:hover {
+  border-color: var(--ink-3);
+}
+.past-item strong {
+  font-size: 17px;
+  font-weight: 800;
+}
+.past-goal {
+  color: var(--ink-2);
+  font-size: 15px;
+}
+.past-meta {
+  color: var(--ink-3);
+  font-size: 13px;
+  font-weight: 600;
+}
+.past-forget {
+  align-self: flex-start;
+  width: auto;
 }
