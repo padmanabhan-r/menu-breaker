@@ -1,8 +1,13 @@
 /** A phone line the call engine drives: a real Twilio call, or a simulated company for development and tests. */
 import type { AudioTrack, FailDetail } from "@mb/protocol";
+import type { PressOptions } from "./keys";
 
 export interface Heard {
   text: string;
+  /** The words ran into the length limit while the line was still talking: more is coming. */
+  capped?: boolean;
+  /** When the line began saying these words (ms since the epoch), on lines that know. */
+  startedAt?: number;
 }
 
 export interface LineHandlers {
@@ -15,7 +20,8 @@ export interface LineHandlers {
 
 export interface Line {
   dial(handlers: LineHandlers): Promise<void>;
-  pressKeys(keys: string): Promise<void>;
+  /** Sends keys once the company's side goes quiet (see keys.ts), or at once with `now`. */
+  pressKeys(keys: string, opts?: PressOptions): Promise<void>;
   say(text: string): Promise<void>;
   /** Ring the user in and stop listening once they are connected. */
   connectUser(): Promise<void>;

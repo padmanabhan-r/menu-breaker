@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { FRAME_BYTES, Utterances, isSilent, levelDb } from "../src/line/audio";
 import { dialable } from "../src/line/dial-rules";
+import { untilQuiet } from "../src/line/keys";
 
 const SILENT = 0xff; // μ-law for 0
 const LOUD = 0x00; // μ-law for full scale
@@ -58,6 +59,17 @@ describe("utterances", () => {
     expect(ends).toBe(1);
   });
 
+  it("says when an utterance was cut at the length limit, and how long the line has been quiet", () => {
+    const ends: boolean[] = [];
+    const u = new Utterances({ audio: () => {}, end: (capped) => ends.push(capped) });
+    u.push(frames(LOUD, 760)); // a menu longer than 15 s
+    expect(ends).toEqual([true]);
+    expect(u.quietMs()).toBe(0);
+    u.push(frames(SILENT, 50));
+    expect(ends).toEqual([true, false]); // the rest, ended by a pause
+    expect(u.quietMs()).toBe(1000);
+  });
+
   it("knows silence from sound", () => {
     expect(isSilent(new Uint8Array(FRAME_BYTES).fill(SILENT))).toBe(true);
     expect(isSilent(new Uint8Array(FRAME_BYTES).fill(LOUD))).toBe(false);
@@ -79,5 +91,22 @@ describe("dial rules", () => {
   });
   it("allows listed test numbers", () => {
     expect(dialable("+15551234567", never, test)).toBe(true);
+  });
+});
+
+describe("pressing keys when the line goes quiet", () => {
+  it("waits for the gap", async () => {
+    const quietFrom = Date.now() + 60;
+    const t0 = Date.now();
+    const quiet = await untilQuiet(() => Math.max(0, Date.now() - quietFrom), () => false, 40, 1000);
+    expect(quiet).toBe(true);
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(95);
+  });
+
+  it("goes anyway after the longest wait", async () => {
+    const t0 = Date.now();
+    const quiet = await untilQuiet(() => 0, () => false, 40, 120);
+    expect(quiet).toBe(false);
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(115);
   });
 });

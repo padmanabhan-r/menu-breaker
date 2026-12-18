@@ -43,10 +43,12 @@ export function isSilent(frame: Uint8Array): boolean {
 }
 
 export interface UtteranceSink {
+  /** A new utterance begins. */
+  start?(): void;
   /** Audio for the open utterance, base64 μ-law. */
   audio(ulawBase64: string): void;
-  /** The utterance is over. */
-  end(): void;
+  /** The utterance is over; `capped` when it was cut at the length limit while the line was still talking. */
+  end(capped: boolean): void;
 }
 
 /** Feeds raw media payloads in; calls the sink with utterances only. */
@@ -55,6 +57,8 @@ export class Utterances {
   private open = false;
   private frames = 0;
   private quiet = 0;
+  /** Quiet frames in a row, counted whether or not an utterance is open. */
+  private quietRun = 0;
   private preRoll: Uint8Array[] = [];
   private levels: number[] = [];
 
@@ -70,6 +74,11 @@ export class Utterances {
     this.rest = all.slice(at);
   }
 
+  /** How long the line has been quiet, in ms. */
+  quietMs(): number {
+    return this.quietRun * 20;
+  }
+
   /** Quiet for this line: below the fixed level, or close to the line's own background. */
   private quietThreshold(): number {
     if (this.levels.length < 25) return SILENCE_DBFS;
@@ -83,6 +92,7 @@ export class Utterances {
     this.levels.push(db);
     if (this.levels.length > FLOOR_FRAMES) this.levels.shift();
     const silent = db < this.quietThreshold();
+    this.quietRun = silent ? this.quietRun + 1 : 0;
     if (!this.open) {
       if (silent) {
         this.preRoll = [...this.preRoll, f].slice(-PRE_ROLL);
@@ -91,6 +101,7 @@ export class Utterances {
       this.open = true;
       this.frames = 0;
       this.quiet = 0;
+      this.sink.start?.();
       for (const p of this.preRoll) this.sink.audio(Buffer.from(p).toString("base64"));
       this.preRoll = [];
     }
@@ -99,7 +110,7 @@ export class Utterances {
     this.quiet = silent ? this.quiet + 1 : 0;
     if (this.quiet >= PAUSE_FRAMES || this.frames >= MAX_FRAMES) {
       this.open = false;
-      this.sink.end();
+      this.sink.end(this.quiet < PAUSE_FRAMES);
     }
   }
 
@@ -107,7 +118,7 @@ export class Utterances {
   flush(): void {
     if (this.open) {
       this.open = false;
-      this.sink.end();
+      this.sink.end(false);
     }
   }
 }

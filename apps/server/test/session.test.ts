@@ -7,7 +7,7 @@ import { withFallback } from "@mb/model";
 import type { CallEvent, ServerMessage } from "@mb/protocol";
 import { MENU_EXAMPLE } from "@mb/ui";
 import { CallSession } from "../src/session";
-import { SimulatedLine } from "../src/line/simulated";
+import { MISSED_KEY, SimulatedLine } from "../src/line/simulated";
 import type { Line, LineHandlers } from "../src/line/types";
 
 type Req = { stream?: boolean; messages: { role: string; content: string }[] };
@@ -157,5 +157,114 @@ describe("model fallback", () => {
   it("throws when there is no backup", async () => {
     const { model } = fakeModel({ failMain: true });
     await expect(withFallback({ ...model, fallback: undefined }, (p) => p.client.chat.completions.create({ model: "m", messages: [] }))).rejects.toThrow("timed out");
+  });
+});
+
+/** A menu that answers 2 with a thank-you and then hangs up; `menu` adds how the line behaves. */
+function airline(menu: object) {
+  return {
+    start: { says: "Welcome to Test Air. For bookings, press 1. For baggage, press 2.", keys: { "2": "done" }, ...menu },
+    done: { says: "Thank you, one moment.", then: { after: 2000, to: "end" } },
+  };
+}
+
+const keysOf = (events: CallEvent[]) => events.filter((e) => e.type === "key_pressed") as Extract<CallEvent, { type: "key_pressed" }>[];
+const reached = (events: CallEvent[]) => events.some((e) => e.type === "line_said" && e.text.startsWith("Thank you"));
+
+describe("keys on a line that ignores them while it talks", () => {
+  it("presses only once the line has gone quiet after a long menu", async () => {
+    const { model, seen } = fakeModel();
+    const line = new SimulatedLine(airline({ talksOn: 3000, deaf: true }), 0.1);
+    const session = new CallSession({ id: "k1", company: COMPANY, goal: "My bag is lost", line, model });
+    const { events, until } = watch(session);
+    await session.start();
+    await until(() => reached(events) && session.done);
+    expect(keysOf(events).map((e) => e.keys)).toEqual(["2"]);
+    expect(line.tones).toHaveLength(1);
+    expect(line.tones[0]!.talking).toBe(false);
+    // The reader knew the words were cut off while the line was still talking.
+    expect(seen.some((s) => s.includes("cut off by length"))).toBe(true);
+  });
+
+  it("presses anyway after the longest wait", async () => {
+    const { model } = fakeModel();
+    const line = new SimulatedLine(airline({ talksOn: 20000 }), 0.1);
+    const session = new CallSession({ id: "k2", company: COMPANY, goal: "My bag is lost", line, model });
+    const { events, until } = watch(session);
+    await session.start();
+    await until(() => reached(events));
+    const heardAt = events.find((e) => e.type === "line_said")!.at;
+    expect(line.tones[0]!.talking).toBe(true);
+    // 8 s at a tenth of the time, give or take the timers.
+    expect(keysOf(events)[0]!.at - heardAt).toBeGreaterThanOrEqual(700);
+    await session.act({ kind: "hang_up" });
+  });
+
+  it("presses the same key once more when the line says it got no response", async () => {
+    const { model } = fakeModel();
+    const line = new SimulatedLine(airline({ loses: 1, noKey: { after: 1500, tries: 3 } }), 0.1);
+    const session = new CallSession({ id: "k3", company: COMPANY, goal: "My bag is lost", line, model });
+    const { events, until } = watch(session);
+    await session.start();
+    await until(() => reached(events));
+    expect(events.some((e) => e.type === "line_said" && e.text.startsWith(MISSED_KEY))).toBe(true);
+    expect(keysOf(events).map((e) => [e.keys, e.reason])).toEqual([
+      ["2", "Billing question"],
+      ["2", "The line missed it; pressed again"],
+    ]);
+    await session.act({ kind: "hang_up" });
+  });
+
+  it("never presses it a third time", async () => {
+    const { model } = fakeModel();
+    const line = new SimulatedLine(airline({ loses: 99, noKey: { after: 1500, tries: 3 } }), 0.1);
+    const session = new CallSession({ id: "k4", company: COMPANY, goal: "My bag is lost", line, model });
+    const { events, until } = watch(session);
+    await session.start();
+    await until(() => session.done);
+    expect(events.filter((e) => e.type === "line_said" && e.text.startsWith(MISSED_KEY))).toHaveLength(2);
+    expect(keysOf(events).map((e) => e.keys)).toEqual(["2", "2"]);
+    expect(line.tones).toHaveLength(2);
+    expect(events.find((e) => e.type === "call_ended")).toMatchObject({ outcome: "missed" });
+  });
+
+  it("gives no new key for the rest of a menu said before the key went in", async () => {
+    const { model } = fakeModel();
+    let h: LineHandlers | null = null;
+    const pressed: string[] = [];
+    const line: Line = {
+      dial: async (handlers) => void (h = handlers),
+      pressKeys: async (k) => void pressed.push(k),
+      say: async () => {},
+      connectUser: async () => {},
+      hangUp: async () => h?.ended("hung_up"),
+    };
+    const session = new CallSession({ id: "k5", company: COMPANY, goal: "My bag is lost", line, model });
+    const { events, until } = watch(session);
+    await session.start();
+    h!.answered();
+    const startedAt = Date.now() - 1000;
+    h!.heard({ text: "Welcome to Test Air. For bookings, press 1. For baggage, press 2.", capped: true, startedAt });
+    await until(() => pressed.length === 1);
+    // The rest of the same menu, which began before the key went in.
+    h!.heard({ text: "Welcome again: for anything else, press 2.", startedAt: startedAt + 500 });
+    await until(() => events.filter((e) => e.type === "menu_heard").length === 2);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(pressed).toEqual(["2"]);
+    await session.act({ kind: "hang_up" });
+  });
+});
+
+describe("what is known about a line", () => {
+  it("reaches the reader as advice", async () => {
+    const { model, seen } = fakeModel();
+    const hint = "Its baggage option asks for a ticket number and hangs up; 3, then 6, then 5 reaches a person.";
+    const session = new CallSession({ id: "h1", company: COMPANY, hint, goal: "My bag is lost", line: new SimulatedLine(undefined, 0.01), model });
+    const { until } = watch(session);
+    await session.start();
+    await until(() => seen.some((s) => s.includes("The line just said")));
+    const prompt = seen.find((s) => s.includes("The line just said")) ?? "";
+    expect(prompt).toContain(`What is known about this line: ${hint}`);
+    await session.act({ kind: "hang_up" });
   });
 });

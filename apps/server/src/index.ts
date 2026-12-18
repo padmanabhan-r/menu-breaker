@@ -167,6 +167,7 @@ app.post<{ Body: StartBody }>("/api/calls", async (req, reply) => {
   const log = (m: string) => app.log.info({ call: id }, m);
   let line: Line;
   let company = PRACTICE_COMPANY;
+  let hint: string | undefined;
   if (req.body?.line === "practice") {
     if (!practiceAllowed(req.ip)) {
       return reply.code(429).send({ error: "That's a lot of practice calls from here. Try again in an hour, or watch the sample." });
@@ -194,6 +195,7 @@ app.post<{ Body: StartBody }>("/api/calls", async (req, reply) => {
       return reply.code(400).send({ error: "Only US and Canadian toll-free numbers can be called, written like +18005551234." });
     }
     company = { name, number, hours: "" };
+    hint = listed?.hint;
     line = new TwilioLine(id, number, name, phone, log, joinBy, owner ? undefined : PUBLIC_LIMIT_S);
     joinBys.set(id, joinBy);
   } else {
@@ -203,6 +205,7 @@ app.post<{ Body: StartBody }>("/api/calls", async (req, reply) => {
   const session = new CallSession({
     id,
     company,
+    hint,
     goal,
     line,
     model,

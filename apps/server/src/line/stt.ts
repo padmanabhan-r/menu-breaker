@@ -4,19 +4,23 @@
  * https://elevenlabs.io/docs/api-reference/speech-to-text/v-1-speech-to-text-realtime
  */
 import WebSocket from "ws";
+import type { Heard } from "./types";
+
+/** What is known about an utterance besides its words, handed back with them. */
+export type UtteranceInfo = Omit<Heard, "text">;
 
 const URL_BASE = "wss://api.elevenlabs.io/v1/speech-to-text/realtime";
 const COMMIT_TIMEOUT_MS = 4000;
 
 export interface Transcriber {
   audio(ulawBase64: string): void;
-  commit(): void;
+  commit(info?: UtteranceInfo): void;
   close(): void;
   /** Closes once the transcripts still on their way are in, or after ms at most. */
   closeSoon(ms: number): void;
 }
 
-export function openTranscriber(apiKey: string, onText: (text: string) => void, log: (m: string) => void): Transcriber {
+export function openTranscriber(apiKey: string, onText: (text: string, info: UtteranceInfo) => void, log: (m: string) => void): Transcriber {
   const query = new URLSearchParams({
     model_id: process.env.MB_STT_MODEL ?? "scribe_v3_live",
     audio_format: "ulaw_8000",
@@ -28,13 +32,14 @@ export function openTranscriber(apiKey: string, onText: (text: string) => void, 
   let ready = false;
   let closed = false;
   const queued: string[] = [];
-  const pending: ReturnType<typeof setTimeout>[] = [];
+  /** Commits still waiting for their transcript, oldest first. */
+  const pending: { timer: ReturnType<typeof setTimeout>; info: UtteranceInfo }[] = [];
 
   const settle = (text: string) => {
-    const t = pending.shift();
-    if (t !== undefined) clearTimeout(t);
+    const p = pending.shift();
+    if (p) clearTimeout(p.timer);
     // A transcript that comes back after its wait ran out is still what the line said: pass it on, late.
-    if (text) onText(text);
+    if (text) onText(text, p?.info ?? {});
   };
 
   const connect = () => {
@@ -61,7 +66,7 @@ export function openTranscriber(apiKey: string, onText: (text: string) => void, 
     s.on("error", (e) => log(`stt socket error: ${e.message}`));
     s.on("close", () => {
       if (socket === s) socket = null;
-      for (const t of pending.splice(0)) clearTimeout(t);
+      for (const p of pending.splice(0)) clearTimeout(p.timer);
     });
   };
 
@@ -76,14 +81,17 @@ export function openTranscriber(apiKey: string, onText: (text: string) => void, 
     audio(b64) {
       if (!closed) write({ message_type: "input_audio_chunk", audio_base_64: b64, commit: false, sample_rate: 8000 });
     },
-    commit() {
+    commit(info = {}) {
       if (closed) return;
-      const timer = setTimeout(() => {
-        const i = pending.indexOf(timer);
-        if (i >= 0) pending.splice(i, 1);
-        log("stt: a transcript is late");
-      }, COMMIT_TIMEOUT_MS);
-      pending.push(timer);
+      const entry = {
+        info,
+        timer: setTimeout(() => {
+          const i = pending.indexOf(entry);
+          if (i >= 0) pending.splice(i, 1);
+          log("stt: a transcript is late");
+        }, COMMIT_TIMEOUT_MS),
+      };
+      pending.push(entry);
       write({ message_type: "input_audio_chunk", audio_base_64: "", commit: true, sample_rate: 8000 });
     },
     close() {

@@ -2,11 +2,13 @@
  * A made-up company's phone line that reacts to the keys pressed: the practice line, and the line tests use.
  * `scale` speeds time up: 0.1 plays a 30 s hold in 3 s. With `voiced`, the line is heard as well as read: it rings,
  * says each menu in a voice, plays hold music in the queue and key tones, and each step waits for its words to end,
- * as a real call's transcript would.
+ * as a real call's transcript would. Like a real line, it can go on talking past the words that are heard, ignore
+ * keys pressed while it talks, and say it got no answer and go through a menu again.
  */
 import type { AudioTrack } from "@mb/protocol";
 import { DISCLOSURE } from "../session";
 import { holdMusic, keyTones, lengthMs, RING, speech, type Speaker } from "../voice";
+import { KEY_GAP_MS, KEY_MAX_WAIT_MS, untilQuiet, type PressOptions } from "./keys";
 import type { Line, LineHandlers } from "./types";
 
 interface Node {
@@ -20,7 +22,17 @@ interface Node {
   hold?: boolean;
   /** Said by a person, not the recorded menu. */
   person?: boolean;
+  /** The line goes on talking this long after the words that are heard: a long menu, heard only in part. */
+  talksOn?: number;
+  /** Keys pressed while the line is still talking are lost, as on many real lines. */
+  deaf?: boolean;
+  /** This many keys are lost even when pressed at the right moment. */
+  loses?: number;
+  /** With no key this long after it stops talking, the line says it got nothing and starts again; after `tries`, it hangs up. */
+  noKey?: { after: number; tries: number };
 }
+
+export const MISSED_KEY = "Sorry, we did not receive any response. Please try again.";
 
 export const CEDAR_MOBILE: Record<string, Node> = {
   start: {
@@ -65,6 +77,13 @@ export class SimulatedLine implements Line {
   private holding = false;
   private musicAt = 0;
   private pump: ReturnType<typeof setInterval> | null = null;
+  /** When the company's side stops talking (ms since the epoch). */
+  private talkingUntil = 0;
+  /** Times this node said it got no key, and keys it lost. */
+  private misses = 0;
+  private lost = 0;
+  /** Every key that reached the line, for tests: when, and whether the line was still talking. */
+  readonly tones: { keys: string; at: number; talking: boolean }[] = [];
   private readonly listeners = new Set<(track: AudioTrack, ulawBase64: string) => void>();
 
   constructor(
@@ -122,7 +141,13 @@ export class SimulatedLine implements Line {
     this.queued.assistant = [];
   }
 
-  private go(name: string) {
+  /** How long the company's side has been quiet, in ms. Hold music is never quiet. */
+  private quietMs(): number {
+    if (this.voiced && this.holding) return 0;
+    return Math.max(0, Date.now() - this.talkingUntil);
+  }
+
+  private go(name: string, again = false) {
     if (!this.open || !this.h) return;
     this.clear();
     if (name === "end") {
@@ -134,19 +159,43 @@ export class SimulatedLine implements Line {
     const node = this.tree[name];
     if (!node) return;
     this.node = name;
+    if (!again) {
+      this.misses = 0;
+      this.lost = 0;
+    }
+    const says = again ? `${MISSED_KEY} ${node.says}` : node.says;
+    const startedAt = Date.now();
     const turn = ++this.turn;
+    const talksOn = node.talksOn ?? 0;
+    const heard = { text: says, startedAt, ...(talksOn ? { capped: true } : {}) };
+    /** After the words end: wait for a key, and say so if none comes. */
+    const waitForKey = (wordsMs: number) => {
+      if (node.noKey) this.later(wordsMs + talksOn + node.noKey.after, () => this.missed(name));
+    };
     if (!this.voiced) {
-      this.later(600, () => this.h?.heard({ text: node.says }));
+      this.talkingUntil = startedAt + (600 + talksOn) * this.scale;
+      this.later(600, () => this.h?.heard(heard));
       if (node.then) this.later(node.then.after, () => this.go(node.then!.to));
+      waitForKey(600);
       return;
     }
     this.holding = Boolean(node.hold);
-    void this.voice(node.says, node.person ? "person" : "menu").then((ms) => {
+    void this.voice(says, node.person ? "person" : "menu").then((ms) => {
       if (turn !== this.turn || !this.open) return;
+      this.talkingUntil = Date.now() + ms + talksOn * this.scale;
       // Heard once the words end, the way a transcript of a real call arrives.
-      this.later(ms + 300, () => this.h?.heard({ text: node.says }));
+      this.later(ms + 300, () => this.h?.heard(heard));
       if (node.then) this.later(ms + node.then.after, () => this.go(node.then!.to));
+      waitForKey(ms);
     });
+  }
+
+  /** No key came in time: say so and start the menu again, or give up. */
+  private missed(name: string) {
+    const node = this.tree[name];
+    if (!node?.noKey || this.node !== name) return;
+    if (++this.misses >= node.noKey.tries) return this.go("end");
+    this.go(name, true);
   }
 
   async dial(handlers: LineHandlers): Promise<void> {
@@ -169,12 +218,23 @@ export class SimulatedLine implements Line {
     });
   }
 
-  async pressKeys(keys: string): Promise<void> {
+  async pressKeys(keys: string, opts: PressOptions = {}): Promise<void> {
+    if (!opts.now) await untilQuiet(() => this.quietMs(), () => !this.open, KEY_GAP_MS * this.scale, KEY_MAX_WAIT_MS * this.scale);
+    if (!this.open) return;
+    const talking = Date.now() < this.talkingUntil;
+    this.tones.push({ keys, at: Date.now(), talking });
     this.play("assistant", keyTones(keys));
     const node = this.tree[this.node];
+    if (node?.deaf && talking) return;
+    if (node?.loses && this.lost < node.loses) {
+      this.lost++;
+      return;
+    }
     // A key that picks an option goes there; a number keyed in answers the line's question.
     const next = node?.keys?.[keys] ?? (keys.length > 1 ? node?.answered : undefined);
-    if (next) this.later(400, () => this.go(next));
+    if (!next) return;
+    this.clear();
+    this.later(400, () => this.go(next));
   }
 
   async say(text: string): Promise<void> {

@@ -3,7 +3,8 @@
  *
  * - The call opens a one-way Media Stream of the company's audio (inbound track only), then waits.
  *   https://www.twilio.com/docs/voice/twiml/stream
- * - Keys are <Play digits>; speech is a line made in the assistant's voice and played with <Play> (Twilio's <Say>
+ * - Keys are <Play digits>, sent once the company's side goes quiet (keys.ts): many menus ignore keys pressed while
+ *   they are still talking. Speech is a line made in the assistant's voice and played with <Play> (Twilio's <Say>
  *   only if that fails). Each is an update to the live call, and the stream keeps running.
  * - When a person answers: listening stops (<Stop><Stream>), then the user is rung. In the browser, the page that
  *   started the call is rung with <Dial><Client> and joins with a tap (Twilio's Voice SDK). On the owner's phone,
@@ -17,6 +18,7 @@ import twilio from "twilio";
 import type { AudioTrack, FailDetail } from "@mb/protocol";
 import type { Line, LineHandlers } from "./types";
 import { Utterances } from "./audio";
+import { untilQuiet, type PressOptions } from "./keys";
 import { openTranscriber, type Transcriber } from "./stt";
 import { DISCLOSURE } from "../session";
 import { speech, speechName } from "../voice";
@@ -158,11 +160,16 @@ export class TwilioLine implements Line {
     if (this.stt) return;
     this.stt = openTranscriber(
       this.c.elevenLabsKey,
-      (text) => (this.endedOnce ? this.log(`heard after the line ended: ${text}`) : this.h?.heard({ text })),
+      (text, info) => (this.endedOnce ? this.log(`heard after the line ended: ${text}`) : this.h?.heard({ text, ...info })),
       this.log,
     );
     const stt = this.stt;
-    this.utterances = new Utterances({ audio: (b) => stt.audio(b), end: () => stt.commit() });
+    let startedAt = 0;
+    this.utterances = new Utterances({
+      start: () => (startedAt = Date.now()),
+      audio: (b) => stt.audio(b),
+      end: (capped) => stt.commit({ startedAt, capped }),
+    });
   }
 
   /** One 20 ms frame. Twilio's "inbound" track is the company; "outbound" is what this call plays to it. */
@@ -188,8 +195,17 @@ export class TwilioLine implements Line {
     return this.updates;
   }
 
-  async pressKeys(keys: string): Promise<void> {
+  async pressKeys(keys: string, opts: PressOptions = {}): Promise<void> {
     if (!/^[0-9*#]{1,12}$/.test(keys) || this.connecting) return;
+    if (!opts.now) {
+      const quiet = await untilQuiet(
+        () => this.utterances?.quietMs() ?? Infinity,
+        () => this.connecting || this.endedOnce,
+      );
+      if (this.connecting || this.endedOnce) return;
+      // Typed numbers are never logged.
+      if (!quiet) this.log(`pressing ${keys.length === 1 ? keys : "the typed keys"} after the longest wait: the line was still talking`);
+    }
     const r = new VoiceResponse();
     r.play({ digits: `w${keys}` });
     wait(r);
