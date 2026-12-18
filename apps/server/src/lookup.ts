@@ -177,25 +177,33 @@ export async function findCompany(
   log(`lookup "${input.name}": ${results.length} results, $${costUsd.toFixed(4)}, ${Date.now() - t0}ms`);
   if (!results.length) return null;
   const listing = results.map((r, i) => `[${i}] ${r.title}\n${r.link}\n${r.snippet}`).join("\n\n");
-  // Not on a live call, so the pick may take longer than the call's 8 s limit; the model reasons before answering.
-  const res = await withFallback({ ...model, log }, (p) =>
-    p.client.chat.completions.create({
-      model: p.decisionModel,
-      temperature: 0,
-      max_tokens: 3000,
-      response_format: { type: "json_object" },
-      messages: [
-        { role: "system", content: PICK_SYSTEM },
-        {
-          role: "user",
-          content: `Company: ${input.name}\nCaller's goal: ${input.goal || "general customer service"}\n\nResults:\n${listing}`,
-        },
-      ],
-    }, { timeout: 30_000 }),
-  );
-  const raw = res.choices[0]?.message?.content ?? "{}";
-  const found = pickFromResults(raw, results, costUsd);
-  if (!found) log(`lookup "${input.name}": no number kept (${res.choices[0]?.finish_reason}) from ${raw.slice(0, 300)}`);
+  // Not on a live call, so the pick may take longer than the call's 8 s limit; the model reasons before answering,
+  // usually for a few hundred tokens. Now and then it reasons past the limit and answers nothing: then it tries once more.
+  const pick = () =>
+    withFallback({ ...model, log }, (p) =>
+      p.client.chat.completions.create({
+        model: p.decisionModel,
+        temperature: 0,
+        max_tokens: 6000,
+        response_format: { type: "json_object" },
+        messages: [
+          { role: "system", content: PICK_SYSTEM },
+          {
+            role: "user",
+            content: `Company: ${input.name}\nCaller's goal: ${input.goal || "general customer service"}\n\nResults:\n${listing}`,
+          },
+        ],
+      }, { timeout: 40_000 }),
+    );
+  let found: Found | null = null;
+  for (let attempt = 1; attempt <= 2 && !found; attempt++) {
+    const res = await pick();
+    const raw = res.choices[0]?.message?.content ?? "{}";
+    found = pickFromResults(raw, results, costUsd);
+    const reason = res.choices[0]?.finish_reason;
+    if (!found) log(`lookup "${input.name}": no number kept (${reason}, try ${attempt}) from ${raw.slice(0, 300)}`);
+    if (!found && reason !== "length") break;
+  }
   if (found) {
     loadCache()[key] = { found, at: Date.now() };
     saveCache();
