@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useReducer, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from "react";
+import { go, link, useMedia, useRoute, type Route } from "./router";
 import { CallAudio, RecordedCall, type CallSound } from "./listen";
 import { askToNotify, personAnswered } from "./alert";
 import { BrowserJoin } from "./join";
@@ -181,26 +182,125 @@ function useNow(running: boolean): number {
   return now;
 }
 
-// ── The call page ───────────────────────────────────────────────────────────────────────────────────────
+// ── The call under way, kept while you move around the app ──────────────────────────────────────────────
 
 type Kind = "sample" | "practice" | "phone";
 
 const FINE: Record<Kind, string> = {
-  sample: "Sample call: a made-up company. No real phone line is dialled.",
-  practice: "Practice call: Cedar Mobile is a made-up company the app plays itself. The assistant working it is live.",
-  phone: "A real call. Listening stops the moment you are rung to join.",
+  sample: "A recorded sample. No phone call is placed.",
+  practice: "A practice line: a made-up company the app plays itself. The assistant working it is live.",
+  phone: "A real call. Listening stops the moment you join.",
 };
 
-function CallView({ source, kind, onClose }: { source: CallSource; kind: Kind; onClose: () => void }) {
+/** A call's messages, folded into what the page shows. */
+function useCallFeed(source: CallSource | null) {
   const [state, dispatch] = useReducer(reduce, EMPTY);
-  const [statusEl, setStatusEl] = useState<HTMLElement | null>(null);
   const [connection, setConnection] = useState<Connection>("live");
   useEffect(() => {
     dispatch({ kind: "reset" });
     setConnection("live");
+    if (!source) return;
     source.start(dispatch, setConnection);
     return () => source.stop();
   }, [source]);
+  return { state, connection };
+}
+
+/**
+ * The screen to show: a new one replaces the old only once it has drawn more than its status line, so the sheet
+ * never blanks, and one that failed or came back empty never replaces one that worked.
+ */
+function shownScreen(screens: ScreenState[]): ScreenState | undefined {
+  const drawn = (x: ScreenState) => x.text.trim().length > 0 && (!x.streaming || (x.text.match(/\n/g)?.length ?? 0) >= 3);
+  return [...screens].reverse().find(drawn) ?? screens.at(-1);
+}
+
+interface Active {
+  source: CallSource;
+  kind: Kind;
+}
+
+interface CallContextValue {
+  active: Active | null;
+  state: CallState;
+  connection: Connection;
+  now: number;
+  begin(source: CallSource, kind: Kind): void;
+}
+
+const CallContext = createContext<CallContextValue | null>(null);
+const useCalls = () => useContext(CallContext)!;
+
+/** Holds the one call under way, so it carries on while you look at other pages. */
+function CallProvider({ children }: { children: ReactNode }) {
+  const [active, setActive] = useState<Active | null>(null);
+  const { state, connection } = useCallFeed(active?.source ?? null);
+  const ended = state.events.some((e) => e.type === "call_ended");
+  const now = useNow(active !== null && !ended && connection !== "lost");
+  const call = readCall(state.events, now);
+  const handedOver = ended || state.events.some((e) => e.type === "user_joined");
+
+  // A person on the line and you not yet on it: chime, flash the tab and notify, on whatever page is open.
+  const waitingForYou = active !== null && !handedOver && state.events.some((e) => e.type === "person_detected");
+  useEffect(() => (waitingForYou ? personAnswered(null, call.company) : undefined), [waitingForYou]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // A finished real or practice call is kept in this browser, and kept up to date until its last screen is drawn.
+  const current = shownScreen(state.screens);
+  useEffect(() => {
+    if (!active || !ended || active.source.past || active.kind === "sample" || !state.events.length) return;
+    const planned = state.events.find((e) => e.type === "call_planned");
+    savePastCall({
+      id: state.events[0]!.callId,
+      kind: active.kind,
+      company: call.company,
+      goal: planned?.type === "call_planned" ? planned.goal : "",
+      at: state.events[0]!.at,
+      events: state.events,
+      screen: current && !current.streaming ? { moment: current.moment, text: current.text } : null,
+    });
+  }, [ended, current?.moment, current?.streaming]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const begin = useCallback((source: CallSource, kind: Kind) => {
+    setActive({ source, kind });
+    go("/app/call");
+  }, []);
+
+  return <CallContext.Provider value={{ active, state, connection, now, begin }}>{children}</CallContext.Provider>;
+}
+
+/** The call under way, as the app's frame shows it; null when there is none. */
+function useLiveCall() {
+  const { active, state, now } = useCalls();
+  if (!active) return null;
+  const call = readCall(state.events, now);
+  const ended = call.stage === 4;
+  const joined = state.events.some((e) => e.type === "user_joined");
+  const answered = call.stage === 3 && !joined;
+  return {
+    tone: ended ? "ended" : answered || joined ? "answered" : "working",
+    answered,
+    label: ended ? "Last call" : answered ? "A person answered" : joined ? "On the call" : "Live call",
+    time: ended || answered ? null : call.stage === 2 ? clock(call.waited) : call.elapsed === null ? null : clock(call.elapsed),
+  } as const;
+}
+
+// ── The call page ───────────────────────────────────────────────────────────────────────────────────────
+
+function CallView({
+  source,
+  kind,
+  state,
+  connection,
+  now,
+}: {
+  source: CallSource;
+  kind: Kind;
+  state: CallState;
+  connection: Connection;
+  now: number;
+}) {
+  const [statusEl, setStatusEl] = useState<HTMLElement | null>(null);
+  const wide = useMedia(WIDE);
 
   const onAction = useCallback(
     (event: { type: string; params?: Record<string, unknown> }) => {
@@ -211,21 +311,18 @@ function CallView({ source, kind, onClose }: { source: CallSource; kind: Kind; o
   );
 
   const ended = state.events.some((e) => e.type === "call_ended");
-  const now = useNow(!ended && connection !== "lost");
   const call = readCall(state.events, now);
+  const planned = state.events.find((e) => e.type === "call_planned");
+  const goal = planned?.type === "call_planned" ? planned.goal : "";
 
   // Listening in, until you join: a real call and the practice line send their own audio; the sample plays its
   // recordings.
   const handedOver = ended || state.events.some((e) => e.type === "user_joined");
-  // A person on the line and you not yet on it: chime, flash the tab and notify until you join or the call ends.
-  const waitingForYou = !handedOver && state.events.some((e) => e.type === "person_detected");
-  useEffect(() => (waitingForYou ? personAnswered(null, call.company) : undefined), [waitingForYou]); // eslint-disable-line react-hooks/exhaustive-deps
   const [listening, setListening] = useState(false);
   const spoken = useRef<CallSound | null>(null);
   const heardUpTo = useRef(0);
   useEffect(() => {
     if (!listening || handedOver) return;
-    // Real calls and the practice line send their own audio; the sample plays its recordings.
     if (kind === "phone" || kind === "practice") {
       const audio = new CallAudio();
       source.listen?.((track, data) => audio.play(track, data));
@@ -234,13 +331,15 @@ function CallView({ source, kind, onClose }: { source: CallSource; kind: Kind; o
         audio.close();
       };
     }
+    heardUpTo.current = 0;
     const s = new RecordedCall(SAMPLE_LINES, state.events);
     spoken.current = s;
+    heardUpTo.current = state.events.at(-1)?.seq ?? 0;
     return () => {
       spoken.current = null;
       s.close();
     };
-  }, [listening, handedOver, kind, source]);
+  }, [listening, handedOver, kind, source]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     const s = spoken.current;
     const fresh = state.events.filter((e) => e.seq > heardUpTo.current);
@@ -249,29 +348,10 @@ function CallView({ source, kind, onClose }: { source: CallSource; kind: Kind; o
     for (const e of fresh) s.event(e);
   }, [state.events]);
 
-  // A new screen replaces the old one only once it has drawn more than its status line, so the sheet never blanks.
-  // A screen that failed or came back empty never replaces one that worked.
-  type Shown = (typeof state.screens)[number];
-  const drawn = (x: Shown) => x.text.trim().length > 0 && (!x.streaming || (x.text.match(/\n/g)?.length ?? 0) >= 3);
-  const current: Shown | undefined = [...state.screens].reverse().find(drawn) ?? state.screens.at(-1);
+  const current = shownScreen(state.screens);
   let lines = state.events.filter((e) => e.type === "line_said" || e.type === "key_pressed");
   const last = lines.at(-1);
   if (current?.moment === "person" && last?.type === "line_said" && last.speaker === "person") lines = lines.slice(0, -1);
-
-  // A finished practice or real call is kept in this browser, and kept up to date until its last screen is drawn.
-  useEffect(() => {
-    if (!ended || source.past || kind === "sample" || !state.events.length) return;
-    const planned = state.events.find((e) => e.type === "call_planned");
-    savePastCall({
-      id: state.events[0]!.callId,
-      kind,
-      company: call.company,
-      goal: planned?.type === "call_planned" ? planned.goal : "",
-      at: state.events[0]!.at,
-      events: state.events,
-      screen: current && !current.streaming ? { moment: current.moment, text: current.text } : null,
-    });
-  }, [ended, current?.moment, current?.streaming]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const map = buildMap(state.events);
   const onHold = call.stage === 2;
@@ -279,44 +359,63 @@ function CallView({ source, kind, onClose }: { source: CallSource; kind: Kind; o
   const person = call.stage === 3 && !handedOver;
   const onCall = handedOver && !ended;
   const stale = (person && current?.moment !== "person") || (onCall && current?.moment !== "ended");
+  const tag = source.past ? "Past call" : kind === "sample" ? "Sample" : kind === "practice" ? "Practice" : null;
 
   return (
     <div className="page call" data-stage={call.stage} data-kind={kind}>
-      <header className="topbar">
-        <button type="button" className="back" onClick={onClose} aria-label="Back to Menu Breaker">
-          <svg viewBox="0 0 24 24" aria-hidden>
-            <path d="M15 5l-7 7 7 7" />
-          </svg>
-        </button>
-        <div className="topbar-title">
-          <span className="company">{call.company || "Menu Breaker"}</span>
-          {source.past ? <span className="tag">Past call</span> : kind !== "phone" ? <span className="tag">{kind === "sample" ? "Sample" : "Practice"}</span> : null}
-        </div>
-        {!handedOver && !source.past ? (
-          <button
-            type="button"
-            className="listen"
-            aria-pressed={listening}
-            onClick={() => setListening((on) => !on)}
-            title={kind === "phone" ? "Hear the call as it happens" : "Hear the call read aloud"}
-          >
+      <header className="call-head">
+        {!wide ? (
+          <a className="back" href={source.past ? "/app/calls" : "/app"} onClick={link(source.past ? "/app/calls" : "/app")} aria-label="Back">
             <svg viewBox="0 0 24 24" aria-hidden>
-              <path d="M4 10v4h4l5 4V6L8 10H4z" />
-              {listening ? <path d="M16 9a4 4 0 0 1 0 6M18.5 6.5a7.5 7.5 0 0 1 0 11" /> : <path d="M17 10l4 4m0-4l-4 4" />}
+              <path d="M15 5l-7 7 7 7" />
             </svg>
-            <span>{listening ? "Listening" : "Listen in"}</span>
-          </button>
+          </a>
         ) : null}
-        <span className="call-clock" aria-label="Call time">
-          {call.elapsed === null ? "" : clock(call.elapsed)}
-        </span>
+        <div className="call-who">
+          <h1 className="call-company">
+            {call.company || "Menu Breaker"}
+            {tag ? <span className="tag">{tag}</span> : null}
+          </h1>
+          {goal ? <p className="call-goal">“{goal}”</p> : null}
+          <p className="call-note">{FINE[kind]}</p>
+        </div>
+        <div className="call-tools">
+          <span className="call-clock" aria-label="Call time">
+            {call.elapsed === null ? "" : clock(call.elapsed)}
+          </span>
+          {!handedOver && !source.past ? (
+            <button
+              type="button"
+              className="listen"
+              aria-pressed={listening}
+              onClick={() => setListening((on) => !on)}
+              title={kind === "phone" ? "Hear the call as it happens" : "Hear the call"}
+            >
+              <svg viewBox="0 0 24 24" aria-hidden>
+                <path d="M4 10v4h4l5 4V6L8 10H4z" />
+                {listening ? <path d="M16 9a4 4 0 0 1 0 6M18.5 6.5a7.5 7.5 0 0 1 0 11" /> : <path d="M17 10l4 4m0-4l-4 4" />}
+              </svg>
+              <span>{listening ? "Listening" : "Listen in"}</span>
+            </button>
+          ) : null}
+          {!ended && !source.past ? (
+            <button type="button" className="end-call" onClick={() => source.act({ kind: "hang_up" })}>
+              End call
+            </button>
+          ) : null}
+          {ended && !source.past ? (
+            <a className="end-call" href="/app" onClick={link("/app")}>
+              New call
+            </a>
+          ) : null}
+        </div>
       </header>
 
       {connection !== "live" ? (
         <p className="connection" role="status" data-state={connection}>
           {connection === "reconnecting"
             ? "Connection dropped. Reconnecting… the call carries on without you."
-            : "Lost touch with this call. Go back to start a new one."}
+            : "Lost touch with this call. Start a new one from New call."}
         </p>
       ) : null}
 
@@ -329,7 +428,7 @@ function CallView({ source, kind, onClose }: { source: CallSource; kind: Kind; o
           <div className="status" aria-live="polite" hidden={stale}>
             <div className="status-slot" ref={setStatusEl} />
             <div className="status-fallback mb-header" data-tone="neutral">
-              <h1>{call.fallback}</h1>
+              <h2>{call.fallback}</h2>
             </div>
           </div>
 
@@ -343,8 +442,8 @@ function CallView({ source, kind, onClose }: { source: CallSource; kind: Kind; o
 
           {onCall ? (
             <div className="on-call">
-              <h1>You're on the call</h1>
-              <p>Talk on your phone. Menu Breaker stays quiet now.</p>
+              <h2>You're on the call</h2>
+              <p>{source.joinsHere ? "Talk through this page. Menu Breaker stays quiet now." : "Talk on your phone. Menu Breaker stays quiet now."}</p>
             </div>
           ) : null}
 
@@ -361,7 +460,7 @@ function CallView({ source, kind, onClose }: { source: CallSource; kind: Kind; o
           {/* If the screen for the person never arrives, the page offers Join itself: a person is never missed. */}
           {person && current?.moment !== "person" ? (
             <div className="own-join">
-              <h1>A person is on the line</h1>
+              <h2>A person is on the line</h2>
               <p>Join now, they are waiting.</p>
               <button type="button" className="mb-button" data-variant="primary" onClick={() => source.act({ kind: "join" })}>
                 Join the call
@@ -414,7 +513,6 @@ function CallView({ source, kind, onClose }: { source: CallSource; kind: Kind; o
               </ol>
             </details>
           ) : null}
-          <p className="fine">{FINE[kind]}</p>
         </aside>
       </main>
     </div>
@@ -432,7 +530,159 @@ function Wave() {
   );
 }
 
-// ── Home ────────────────────────────────────────────────────────────────────────────────────────────────
+/** The call page: the call under way, or a past one. */
+function LiveCallPage() {
+  const { active, state, connection, now } = useCalls();
+  useEffect(() => {
+    if (!active) go("/app", true);
+  }, [active]);
+  if (!active) return null;
+  return <CallView source={active.source} kind={active.kind} state={state} connection={connection} now={now} />;
+}
+
+function PastCallPage({ id }: { id: string }) {
+  const kept = useMemo(() => pastCalls().find((c) => c.id === id) ?? null, [id]);
+  const source = useMemo(() => (kept ? pastCallSource(kept) : null), [kept]);
+  const { state, connection } = useCallFeed(source);
+  if (!kept || !source) {
+    return (
+      <main className="app-page">
+        <h1 className="page-title">That call isn't here</h1>
+        <p className="page-intro">Past calls are kept in the browser they were made in, and only the last twenty.</p>
+        <a className="text-link" href="/app/calls" onClick={link("/app/calls")}>
+          See past calls
+        </a>
+      </main>
+    );
+  }
+  return <CallView source={source} kind={kept.kind} state={state} connection={connection} now={kept.at} />;
+}
+
+// ── The frame: a sidebar on a laptop, tabs on a phone ───────────────────────────────────────────────────
+
+const WIDE = "(min-width: 960px)";
+
+function Mark() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden>
+      <path d="M5 4v6h7v6h7" />
+      <circle cx="5" cy="4" r="2" />
+      <circle cx="19" cy="16" r="2.6" />
+    </svg>
+  );
+}
+
+function Brand() {
+  const live = useLiveCall();
+  return (
+    <a className="brand" href="/" onClick={link("/")} data-tone={live?.tone ?? "idle"}>
+      <Mark />
+      Menu Breaker
+    </a>
+  );
+}
+
+function KeysIcon() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden className="nav-icon">
+      {[5, 12, 19].flatMap((x) => [5, 12, 19].map((y) => <circle key={`${x}${y}`} cx={x} cy={y} r="1.6" />))}
+    </svg>
+  );
+}
+function ListIcon() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden className="nav-icon nav-icon-line">
+      <path d="M9 6h11M9 12h11M9 18h11" />
+      <circle cx="4.5" cy="6" r="1.5" />
+      <circle cx="4.5" cy="12" r="1.5" />
+      <circle cx="4.5" cy="18" r="1.5" />
+    </svg>
+  );
+}
+
+function SampleCard() {
+  const { begin } = useCalls();
+  return (
+    <button type="button" className="sample-card" onClick={() => begin(sampleCall(), "sample")}>
+      <span className="sample-card-top">See how it works</span>
+      <span className="sample-card-main">
+        Try a sample call <span aria-hidden>→</span>
+      </span>
+      <span className="sample-card-sub">No sign-in · about a minute</span>
+    </button>
+  );
+}
+
+function Shell({ route, children }: { route: Route; children: ReactNode }) {
+  const wide = useMedia(WIDE);
+  const live = useLiveCall();
+  const here = (names: Route["name"][]) => (names.includes(route.name) ? "page" : undefined);
+  if (wide) {
+    return (
+      <div className="shell">
+        <aside className="sidebar">
+          <Brand />
+          <nav aria-label="App">
+            <ul className="side-nav">
+              <li>
+                <a className="side-link" href="/app" aria-current={here(["new"])} onClick={link("/app")}>
+                  <KeysIcon />
+                  New call
+                </a>
+              </li>
+              {live ? (
+                <li>
+                  <a className="side-link side-live" href="/app/call" data-tone={live.tone} aria-current={here(["call"])} onClick={link("/app/call")}>
+                    <span className="side-light" aria-hidden />
+                    <span className="side-label">{live.label}</span>
+                    {live.time ? <span className="side-time">{live.time}</span> : null}
+                  </a>
+                </li>
+              ) : null}
+              <li>
+                <a className="side-link" href="/app/calls" aria-current={here(["calls", "past"])} onClick={link("/app/calls")}>
+                  <ListIcon />
+                  Past calls
+                </a>
+              </li>
+            </ul>
+          </nav>
+          <SampleCard />
+        </aside>
+        <div className="shell-main">{children}</div>
+      </div>
+    );
+  }
+  // On a phone a call takes the whole screen, so Join never shares the bottom edge with the tabs.
+  if (route.name === "call" || route.name === "past") return <div className="shell shell-phone-call">{children}</div>;
+  const callPath = live ? "/app/call" : "/app";
+  return (
+    <div className="shell shell-phone">
+      <header className="phone-bar">
+        <Brand />
+      </header>
+      <div className="shell-main">{children}</div>
+      <nav className="tabs" aria-label="App">
+        <a className="tab" href={callPath} aria-current={here(["new", "call"])} data-tone={live?.tone} onClick={link(callPath)}>
+          {live ? <span className="side-light" aria-hidden /> : <KeysIcon />}
+          <span>{live ? (live.time ? `${live.label} ${live.time}` : live.label) : "New call"}</span>
+        </a>
+        <a className="tab" href="/app/calls" aria-current={here(["calls", "past"])} onClick={link("/app/calls")}>
+          <ListIcon />
+          <span>Past calls</span>
+        </a>
+      </nav>
+    </div>
+  );
+}
+
+/** When a person answers, the whole window takes a green edge, whichever page is open. */
+function AnswerFrame() {
+  const live = useLiveCall();
+  return live?.answered ? <div className="alert-frame" aria-hidden /> : null;
+}
+
+// ── Landing ─────────────────────────────────────────────────────────────────────────────────────────────
 
 /** A call mid-hold, drawn the way a real one is: the sample company's menus and the keys that were pressed. */
 const DEMO_MAP: CallMap = {
@@ -458,6 +708,59 @@ const DEMO_MAP: CallMap = {
     { kind: "hold" },
   ],
 };
+
+function Landing() {
+  const { begin } = useCalls();
+  return (
+    <div className="landing">
+      <header className="land-bar">
+        <a className="brand" href="/" onClick={link("/")}>
+          <Mark />
+          Menu Breaker
+        </a>
+        <a className="land-open" href="/app" onClick={link("/app")}>
+          Open the app
+        </a>
+      </header>
+      <main className="land-hero">
+        <section className="land-copy">
+          <h1 className="land-title">
+            Phone menus stand between you and a person. <em>Menu Breaker gets you through.</em>
+          </h1>
+          <p className="lede">
+            It calls the company, presses the keys in its phone menu, waits through the hold music, and brings you in
+            the moment a real person answers.
+          </p>
+          <button type="button" className="land-sample" onClick={() => begin(sampleCall(), "sample")}>
+            Try a sample call
+            <svg viewBox="0 0 24 24" aria-hidden>
+              <path d="M4 12h15M13 6l6 6-6 6" />
+            </svg>
+          </button>
+          <p className="land-caption">Larkspur Energy, a made-up company · about a minute · no sign-in</p>
+          <a className="land-real" href="/app" onClick={link("/app")}>
+            Call a real company
+          </a>
+        </section>
+        <figure className="land-map">
+          <div className="map-panel">
+            <MenuMap map={DEMO_MAP} clock="12:40" />
+          </div>
+          <figcaption className="land-strip">
+            <span className="land-dot" aria-hidden />
+            <span className="land-strip-text">
+              <strong>In the queue for refunds</strong>
+              <small>A sample call, after two menus</small>
+            </span>
+            <span className="land-strip-time">12:40 on hold</span>
+          </figcaption>
+        </figure>
+      </main>
+    </div>
+  );
+}
+
+// ── New call ────────────────────────────────────────────────────────────────────────────────────────────
 
 interface Server {
   up: boolean;
@@ -493,39 +796,41 @@ function hostOf(url: string): string {
   }
 }
 
-const GOAL_HINT = "My phone bill went up by $20 this month and I don't know why";
+const REASON_EXAMPLE = "Charged twice for my booking, need a refund";
+const OTHER = "__other__";
+const AGREE_TEXT =
+  "An AI assistant runs this call for you. It listens to the company's menu, presses keys, and tells the person who answers that it's an automated assistant calling for a customer. It's new, so it can make mistakes. You can listen in, and end the call at any time.";
 
-function StartCall({
-  phone,
-  publicCalls,
-  lookup,
-  onStart,
-}: {
-  phone: boolean;
-  publicCalls: boolean;
-  lookup: boolean;
-  onStart: (source: CallSource, kind: Kind) => void;
-}) {
-  const [goal, setGoal] = useState("");
-  const [line, setLine] = useState<"practice" | "phone">("practice");
+const HOW: [string, string][] = [
+  ["It calls and works the menu", "Each option is drawn on a map as it's read out, and it presses the key that fits what you said."],
+  ["It waits on hold for you", "The hold music plays out here, not in your ear. Listen in whenever you like."],
+  ["A person answers", "It tells them an assistant is calling for a customer, and this page rings."],
+  ["You join", "Tap Join and talk through this page. If nobody joins, it says goodbye and hangs up."],
+];
+
+function NewCall() {
+  const server = useServer();
+  const { active, state } = useCalls();
+  const busy = active !== null && !active.source.past && active.kind !== "sample" && !state.events.some((e) => e.type === "call_ended");
+  const { begin } = useCalls();
+  const [companies, setCompanies] = useState<ListedCompany[]>([]);
+  const [choice, setChoice] = useState("");
+  const [reason, setReason] = useState("");
   const [company, setCompany] = useState("");
   const [number, setNumber] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const [found, setFound] = useState<FoundCompany | null>(null);
   const [finding, setFinding] = useState(false);
-  const [companies, setCompanies] = useState<ListedCompany[]>([]);
-  /** A listed company's id, or "other" for one typed in. */
-  const [pick, setPick] = useState("");
-  /** The owner may be rung on their own phone; everyone else joins on this page. */
   const [ringPhone, setRingPhone] = useState(false);
-  const canCall = phone || (publicCalls && pick !== "other");
+  const [agreed, setAgreed] = useState(false);
+  const [starting, setStarting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   useEffect(() => {
-    void listedCompanies().then((list) => {
-      setCompanies(list);
-      setPick((p) => p || list[0]?.id || "other");
-    });
+    void listedCompanies().then((list) => setCompanies([...list].sort((a, b) => a.name.localeCompare(b.name))));
   }, []);
+  const owner = Boolean(server?.phone);
+  const canCall = owner || Boolean(server?.publicCalls);
+  const picked = companies.find((c) => c.id === choice);
+
   const find = async () => {
     if (company.trim().length < 2) {
       setError("Type the company's name first.");
@@ -535,7 +840,7 @@ function StartCall({
     setError(null);
     setFound(null);
     try {
-      const f = await lookupCompany(company.trim(), goal.trim());
+      const f = await lookupCompany(company.trim(), reason.trim());
       setFound(f);
       setNumber(f.number);
     } catch (err) {
@@ -544,294 +849,247 @@ function StartCall({
       setFinding(false);
     }
   };
+
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (starting) return;
+    if (!choice) return setError("Choose a company to call.");
+    if (choice === OTHER && (company.trim().length < 2 || number.trim().length < 10)) return setError("Type the company's name and its toll-free number.");
+    if (reason.trim().length < 3) return setError("Say in a line what the call is about.");
+    if (!agreed) return setError("Tick “I understand and agree” to start the call.");
     askToNotify();
-    if (line === "phone" && !ringPhone) void BrowserJoin.askForMic();
-    setBusy(true);
+    const join = owner && ringPhone ? "phone" : "browser";
+    if (join === "browser") void BrowserJoin.askForMic();
+    setStarting(true);
     setError(null);
     try {
       const source = await startCall({
-        goal: goal.trim() || GOAL_HINT,
-        line,
-        company: line !== "phone" ? undefined : pick === "other" ? { name: company.trim(), number: number.trim() } : { id: pick },
-        join: line === "phone" && phone && ringPhone ? "phone" : "browser",
+        goal: reason.trim(),
+        line: "phone",
+        company: choice === OTHER ? { name: company.trim(), number: number.trim() } : { id: choice },
+        join,
       });
-      onStart(source, line);
+      begin(source, "phone");
     } catch (err) {
       setError(err instanceof Error ? err.message : "The call could not be started.");
-      setBusy(false);
+      setStarting(false);
     }
   };
+
   return (
-    <form className="start" onSubmit={submit}>
-      {phone || lookup || publicCalls ? (
-        <div className="start-switch" role="radiogroup" aria-label="Who to call">
-          {(["practice", "phone"] as const).map((l) => (
-            <button
-              key={l}
-              type="button"
-              role="radio"
-              aria-checked={line === l}
-              className="start-choice"
-              onClick={() => setLine(l)}
-            >
-              {l === "practice" ? "Practice line" : "A real company"}
-            </button>
-          ))}
-        </div>
-      ) : null}
-      <label className="start-label" htmlFor="goal">
-        What is the call about?
-      </label>
-      <textarea
-        id="goal"
-        className="start-goal"
-        rows={2}
-        maxLength={300}
-        placeholder={GOAL_HINT}
-        value={goal}
-        onChange={(e) => setGoal(e.target.value)}
-      />
-      {line === "phone" ? (
-        <div className="start-company">
-          <span className="start-label" id="who">
-            Who to call
-          </span>
-          <div className="pick" role="radiogroup" aria-labelledby="who">
-            {companies.map((c) => (
-              <button key={c.id} type="button" role="radio" aria-checked={pick === c.id} className="pick-item" onClick={() => setPick(c.id)}>
-                {c.short}
-              </button>
-            ))}
-            {phone ? (
-              <button type="button" role="radio" aria-checked={pick === "other"} className="pick-item" onClick={() => setPick("other")}>
-                Another company
-              </button>
-            ) : null}
+    <main className="app-page new-call">
+      <div className="new-main">
+        <h1 className="page-title">New call</h1>
+        <p className="page-intro">
+          Menu Breaker calls customer-service lines in the US and Canada, waits on hold for you, and rings this page when
+          a person picks up.
+        </p>
+        {busy ? (
+          <div className="banner">
+            <p>Your call is still going. One call at a time.</p>
+            <a className="mb-button" data-variant="primary" href="/app/call" onClick={link("/app/call")}>
+              Back to your call
+            </a>
           </div>
-          {companies.find((c) => c.id === pick) ? (
-            <p className="pick-line">
-              {companies.find((c) => c.id === pick)!.name} · <strong>{companies.find((c) => c.id === pick)!.display}</strong>
-            </p>
-          ) : null}
-          {pick === "other" ? (
-            <>
-            <label className="start-field">
-              <span className="start-label">Company</span>
-              <span className="start-row">
-                <input
-                  className="start-input"
-                  value={company}
-                  onChange={(e) => {
-                    setCompany(e.target.value);
-                    setFound(null);
-                  }}
-                  placeholder="Delta Air Lines"
-                  required
-                />
-                {lookup ? (
-                  <button type="button" className="mb-button start-find" data-variant="secondary" onClick={find} disabled={finding}>
-                    {finding ? "Looking…" : "Find its number"}
-                  </button>
-                ) : null}
-              </span>
+        ) : server && !canCall ? (
+          <div className="banner">
+            <p>Real calls are switched off on this server right now. The sample call shows how one goes.</p>
+          </div>
+        ) : (
+          <form className="call-form" onSubmit={submit} noValidate>
+            <label className="field">
+              <span className="field-label">Who should Menu Breaker call?</span>
+              <select className="field-input" value={choice} onChange={(e) => setChoice(e.target.value)}>
+                <option value="" disabled>
+                  Choose a company
+                </option>
+                {companies.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+                {owner ? <option value={OTHER}>Type their number instead…</option> : null}
+              </select>
+              {picked ? (
+                <span className="field-hint">
+                  {picked.kind} · {picked.display}
+                </span>
+              ) : null}
             </label>
-            {finding ? <p className="start-line">Searching the web for {company.trim()}'s customer-service line…</p> : null}
-            {found ? (
-              <div className="found" aria-live="polite">
-                <p className="found-number">
-                  <strong>{found.display}</strong> <span>{found.label}</span>
-                </p>
-                {found.hours ? <p className="found-hours">{found.hours}</p> : null}
-                <p className="found-source">
-                  Found on{" "}
-                  <a href={found.source.url} target="_blank" rel="noreferrer">
-                    {hostOf(found.source.url)}
-                  </a>
-                  . Check it before you call.
-                </p>
-                {found.others.length ? (
-                  <ul className="found-others">
-                    {found.others.map((o) => (
-                      <li key={o.display}>
-                        <button type="button" onClick={() => setNumber(`+1${o.display.replace(/\D/g, "")}`)}>
-                          {o.display} <span>{o.label}</span>
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
+            {choice === OTHER ? (
+              <>
+                <label className="field">
+                  <span className="field-label">Company</span>
+                  <span className="field-row">
+                    <input
+                      className="field-input"
+                      value={company}
+                      onChange={(e) => {
+                        setCompany(e.target.value);
+                        setFound(null);
+                      }}
+                      placeholder="Delta Air Lines"
+                    />
+                    {server?.lookup ? (
+                      <button type="button" className="mb-button field-find" data-variant="secondary" onClick={find} disabled={finding}>
+                        {finding ? "Looking…" : "Find its number"}
+                      </button>
+                    ) : null}
+                  </span>
+                </label>
+                {found ? (
+                  <p className="field-hint" aria-live="polite">
+                    <strong>{found.display}</strong> {found.label} · found on{" "}
+                    <a href={found.source.url} target="_blank" rel="noreferrer">
+                      {hostOf(found.source.url)}
+                    </a>
+                  </p>
                 ) : null}
-              </div>
+                <label className="field">
+                  <span className="field-label">Their customer-service number</span>
+                  <input className="field-input" value={number} onChange={(e) => setNumber(e.target.value)} placeholder="+18005551234" inputMode="tel" autoComplete="off" />
+                </label>
+              </>
             ) : null}
-            <label className="start-field">
-              <span className="start-label">Its toll-free number</span>
-              <input
-                className="start-input"
-                value={number}
-                onChange={(e) => setNumber(e.target.value)}
-                placeholder="+18005551234"
-                inputMode="tel"
-                autoComplete="off"
-                required
-              />
+            <label className="field">
+              <span className="field-label">What the call is about</span>
+              <input className="field-input" value={reason} maxLength={200} onChange={(e) => setReason(e.target.value)} placeholder={REASON_EXAMPLE} />
+              <span className="field-hint">One line is enough. It picks the menu options that fit.</span>
             </label>
-            </>
-          ) : null}
-          {phone ? (
-            <label className="start-check">
-              <input type="checkbox" checked={ringPhone} onChange={(e) => setRingPhone(e.target.checked)} />
-              Ring my phone instead of this page
-            </label>
-          ) : null}
-          <p className="start-line">
-            {!canCall
-              ? "Real calls are placed by this server's owner for now."
-              : ringPhone
-                ? "It says it's an automated assistant, then rings your phone when a person answers."
-                : "It says it's an automated assistant, then this page rings when a person answers."}
-          </p>
-        </div>
-      ) : (
-        <p className="start-line">
-          Calling <strong>Cedar Mobile</strong>, a practice line: a made-up company the app plays itself, with a real
-          menu and a real hold queue.
-        </p>
-      )}
-      {error ? (
-        <p className="start-error" role="alert">
-          {error}
-        </p>
-      ) : null}
-      <div className="mb-actions">
-        <button type="submit" className="mb-button" data-variant="primary" disabled={busy || (line === "phone" && !canCall)}>
-          {busy ? "Starting…" : "Start the call"}
-        </button>
+            {owner ? (
+              <label className="check">
+                <input type="checkbox" checked={ringPhone} onChange={(e) => setRingPhone(e.target.checked)} />
+                Ring my phone when a person answers, instead of this page
+              </label>
+            ) : null}
+            <div className="agree">
+              <p>{AGREE_TEXT}</p>
+              <label className="check">
+                <input type="checkbox" checked={agreed} onChange={(e) => setAgreed(e.target.checked)} />
+                I understand and agree
+              </label>
+            </div>
+            {error ? (
+              <p className="form-error" role="alert">
+                {error}
+              </p>
+            ) : null}
+            <button type="submit" className="mb-button call-button" data-variant="primary" disabled={starting}>
+              {starting ? "Calling…" : picked ? `Call ${picked.short}` : "Start the call"}
+            </button>
+            {!owner ? <p className="field-hint">Each call runs up to 20 minutes. Two calls an hour from each visitor.</p> : null}
+          </form>
+        )}
       </div>
-    </form>
+      <aside className="how">
+        <h2>How a call goes</h2>
+        <ol>
+          {HOW.map(([title, text]) => (
+            <li key={title}>
+              <strong>{title}</strong>
+              <span>{text}</span>
+            </li>
+          ))}
+        </ol>
+      </aside>
+    </main>
   );
 }
 
-/** This browser's past calls: tap one to open its map, transcript and outcome again. */
-function PastCalls({ onOpen, onClose }: { onOpen: (c: PastCall) => void; onClose: () => void }) {
+// ── Past calls ──────────────────────────────────────────────────────────────────────────────────────────
+
+function outcomeOf(c: PastCall): string {
+  const end = c.events.find((e) => e.type === "call_ended");
+  if (!end || end.type !== "call_ended") return "Not finished";
+  return end.outcome === "joined" ? "You joined" : end.outcome === "hung_up" ? "Hung up" : end.outcome === "missed" ? "Missed" : "Didn't connect";
+}
+
+function PastCallsPage() {
   const [list, setList] = useState(pastCalls);
-  const outcome = (c: PastCall) => {
-    const end = c.events.find((e) => e.type === "call_ended");
-    if (!end || end.type !== "call_ended") return "Not finished";
-    return end.outcome === "joined" ? "You joined" : end.outcome === "hung_up" ? "Hung up" : end.outcome === "missed" ? "Missed" : "Didn't connect";
-  };
   return (
-    <div className="page past">
-      <header className="topbar">
-        <button type="button" className="back" onClick={onClose} aria-label="Back to Menu Breaker">
-          <svg viewBox="0 0 24 24" aria-hidden>
-            <path d="M15 5l-7 7 7 7" />
-          </svg>
-        </button>
-        <div className="topbar-title">
-          <span className="company">Past calls</span>
-        </div>
-      </header>
-      <main className="past-list">
-        {list.length ? (
-          <>
-            <ul>
-              {list.map((c) => (
-                <li key={c.id}>
-                  <button type="button" className="past-item" onClick={() => onOpen(c)}>
-                    <strong>{c.company}</strong>
-                    <span className="past-goal">{c.goal}</span>
-                    <span className="past-meta">
-                      {new Date(c.at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })} · {c.kind === "practice" ? "Practice" : "Real call"} ·{" "}
-                      {outcome(c)}
-                    </span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-            <button
-              type="button"
-              className="mb-button past-forget"
-              data-variant="secondary"
-              onClick={() => {
-                forgetPastCalls();
-                setList([]);
-              }}
-            >
-              Forget these calls
-            </button>
-          </>
-        ) : (
-          <p className="fine">No calls yet. Each practice or real call you finish is kept here, in this browser only.</p>
-        )}
-      </main>
-    </div>
+    <main className="app-page">
+      <h1 className="page-title">Past calls</h1>
+      <p className="page-intro">Every call you finish is kept on this device only, with its map and what was said.</p>
+      {list.length ? (
+        <>
+          <ul className="past-list">
+            {list.map((c) => (
+              <li key={c.id}>
+                <a className="past-item" href={`/app/calls/${c.id}`} onClick={link(`/app/calls/${c.id}`)}>
+                  <strong>{c.company}</strong>
+                  <span className="past-goal">{c.goal}</span>
+                  <span className="past-meta">
+                    {new Date(c.at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })} · {c.kind === "practice" ? "Practice" : "Real call"} · {outcomeOf(c)}
+                  </span>
+                </a>
+              </li>
+            ))}
+          </ul>
+          <button
+            type="button"
+            className="text-link"
+            onClick={() => {
+              forgetPastCalls();
+              setList([]);
+            }}
+          >
+            Forget saved calls
+          </button>
+        </>
+      ) : (
+        <p className="empty">No calls yet. Each call you finish shows up here.</p>
+      )}
+    </main>
   );
+}
+
+// ── The app ─────────────────────────────────────────────────────────────────────────────────────────────
+
+const TITLES: Record<Route["name"], string> = {
+  landing: "Menu Breaker",
+  new: "New call · Menu Breaker",
+  call: "Live call · Menu Breaker",
+  calls: "Past calls · Menu Breaker",
+  past: "Past call · Menu Breaker",
+  missing: "Page not found · Menu Breaker",
+};
+
+function Screens() {
+  const route = useRoute();
+  const { begin } = useCalls();
+  // /?sample opens the sample call straight away.
+  useEffect(() => {
+    if (new URLSearchParams(location.search).has("sample")) begin(sampleCall(), "sample");
+  }, [begin]);
+  useEffect(() => {
+    document.title = TITLES[route.name];
+  }, [route.name]);
+  switch (route.name) {
+    case "landing":
+      return <Landing />;
+    case "missing":
+      return (
+        <main className="app-page">
+          <h1 className="page-title">Page not found</h1>
+          <a className="text-link" href="/" onClick={link("/")}>
+            Go to the start
+          </a>
+        </main>
+      );
+    default:
+      return (
+        <Shell route={route}>
+          {route.name === "new" ? <NewCall /> : route.name === "call" ? <LiveCallPage /> : route.name === "calls" ? <PastCallsPage /> : <PastCallPage id={route.id} />}
+        </Shell>
+      );
+  }
 }
 
 export function App() {
-  const [past, setPast] = useState(false);
-  const [call, setCall] = useState<{ source: CallSource; kind: Kind } | null>(() =>
-    new URLSearchParams(window.location.search).has("sample") ? { source: sampleCall(), kind: "sample" } : null,
-  );
-  const server = useServer();
-
-  if (call) return <CallView source={call.source} kind={call.kind} onClose={() => setCall(null)} />;
-  if (past) return <PastCalls onOpen={(c) => setCall({ source: pastCallSource(c), kind: c.kind })} onClose={() => setPast(false)} />;
-  const kept = pastCalls().length;
-
-  const sample = () => setCall({ source: sampleCall(), kind: "sample" });
-
   return (
-    <div className="page home">
-      <header className="topbar">
-        <span className="brand">
-          <svg viewBox="0 0 24 24" aria-hidden>
-            <path d="M5 4v6h7v6h7" />
-            <circle cx="5" cy="4" r="2" />
-            <circle cx="19" cy="16" r="2.6" />
-          </svg>
-          Menu Breaker
-        </span>
-        {kept ? (
-          <button type="button" className="past-link" onClick={() => setPast(true)}>
-            Past calls <span>{kept}</span>
-          </button>
-        ) : null}
-      </header>
-      <main className="home-board">
-        <section className="home-intro">
-          <h1 className="home-title">It calls the company. You join when a person answers.</h1>
-          <p className="lede">
-            Menu Breaker works the phone menu, sits through the hold music, and rings you the moment a real person
-            picks up. <span className="lede-more">Every screen is drawn live from what is happening on the call.</span>
-          </p>
-          {server?.up ? (
-            <>
-              <StartCall phone={server.phone} publicCalls={server.publicCalls} lookup={server.lookup} onStart={(source, kind) => setCall({ source, kind })} />
-              <button type="button" className="mb-button start-sample" data-variant="secondary" onClick={sample}>
-                Or watch a recorded sample call
-              </button>
-            </>
-          ) : (
-            <div className="mb-actions">
-              <button type="button" className="mb-button" data-variant="primary" onClick={sample}>
-                Try a sample call
-              </button>
-              <p className="fine">The sample plays a made-up company. No real phone line is dialled.</p>
-            </div>
-          )}
-        </section>
-        <figure className="home-map">
-          <div className="map-panel">
-            <MenuMap map={DEMO_MAP} clock="12:40" />
-          </div>
-          <figcaption>
-            A sample call, in the queue after two menus. The lit line is the way through; the dashed ones are the options
-            it skipped.
-          </figcaption>
-        </figure>
-      </main>
-    </div>
+    <CallProvider>
+      <Screens />
+      <AnswerFrame />
+    </CallProvider>
   );
 }
