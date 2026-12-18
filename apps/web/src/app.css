@@ -1801,3 +1801,119 @@ select.field-input {
 .now[data-flood] .drawn-dot {
   background: var(--on-mint);
 }
+
+/* ── The right column scrolls on its own; the map and the call's header stay put ─────────────────────── */
+
+.side-col {
+  display: contents;
+}
+@media (min-width: 760px) {
+  .board {
+    grid-template-rows: auto;
+    grid-template-areas: "map side";
+  }
+  .side-col {
+    grid-area: side;
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+    min-width: 0;
+  }
+  .side-col > * {
+    flex: none;
+  }
+}
+@media (min-width: 960px) {
+  .shell .page.call {
+    height: 100dvh;
+    min-height: 0;
+    overflow: hidden;
+  }
+  .shell .page.call .board {
+    flex: 1;
+    min-height: 0;
+    grid-template-rows: minmax(0, 1fr);
+    align-items: stretch;
+    padding-bottom: 20px;
+  }
+  .shell .page.call .map-panel {
+    position: relative;
+    top: 0;
+    height: auto;
+    min-height: 0;
+  }
+  .shell .page.call .side-col {
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: var(--wash-2) transparent;
+    padding-right: 6px;
+    margin-right: -6px;
+  }
+}
+
+/* ── The sidebar folds to a strip of icons ───────────────────────────────────────────────────────────── */
+
+.side-fold {
+  margin-top: auto;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-height: 44px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 14px;
+  background: none;
+  color: var(--ink-3);
+  font: 700 15px/1 var(--font);
+  cursor: pointer;
+}
+.side-fold:hover {
+  background: var(--panel);
+  color: var(--ink);
+}
+.fold-icon {
+  transition: transform 220ms var(--ease-out);
+}
+.sample-mini {
+  width: 100%;
+  border: 0;
+  background: var(--node);
+  color: var(--on-node);
+  cursor: pointer;
+}
+.sample-mini:hover {
+  background: var(--node);
+  color: var(--on-node);
+  opacity: 0.9;
+}
+@media (min-width: 960px) {
+  .shell {
+    transition: grid-template-columns 220ms var(--ease-out);
+  }
+  .shell[data-folded] {
+    grid-template-columns: 84px minmax(0, 1fr);
+  }
+  .shell[data-folded] .sidebar {
+    padding-left: 12px;
+    padding-right: 12px;
+    align-items: stretch;
+  }
+  .shell[data-folded] .side-text,
+  .shell[data-folded] .brand-name {
+    display: none;
+  }
+  .shell[data-folded] .sidebar > .brand {
+    justify-content: center;
+    padding: 0;
+  }
+  .shell[data-folded] .side-link,
+  .shell[data-folded] .side-fold {
+    justify-content: center;
+    padding: 0;
+  }
+  .shell[data-folded] .fold-icon {
+    transform: scaleX(-1);
+  }
+}

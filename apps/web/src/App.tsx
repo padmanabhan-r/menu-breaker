@@ -424,6 +424,7 @@ function CallView({
           <MenuMap map={map} clock={onHold ? clock(call.waited) : undefined} live={!ended} />
         </section>
 
+        <div className="side-col">
         <section className="now" data-flood={person || undefined}>
           {current && !stale ? (
             <span className="drawn" data-live={current.streaming || undefined} title={
@@ -524,6 +525,7 @@ function CallView({
             </details>
           ) : null}
         </aside>
+        </div>
       </main>
     </div>
   );
@@ -585,10 +587,27 @@ function Mark() {
 function Brand() {
   const live = useLiveCall();
   return (
-    <a className="brand" href="/" onClick={link("/")} data-tone={live?.tone ?? "idle"}>
+    <a className="brand" href="/" onClick={link("/")} data-tone={live?.tone ?? "idle"} aria-label="Menu Breaker">
       <Mark />
-      Menu Breaker
+      <span className="brand-name">Menu Breaker</span>
     </a>
+  );
+}
+
+function PlayIcon() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden className="nav-icon">
+      <path d="M8 5.5v13l10.5-6.5z" />
+    </svg>
+  );
+}
+
+/** Two bars and an arrow: points left to fold the sidebar, right (turned) to open it. */
+function FoldIcon() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden className="nav-icon nav-icon-line fold-icon">
+      <path d="M4 4v16M14 7l-5 5 5 5M9 12h11" />
+    </svg>
   );
 }
 
@@ -610,8 +629,14 @@ function ListIcon() {
   );
 }
 
-function SampleCard() {
+function SampleCard({ folded = false }: { folded?: boolean }) {
   const { begin } = useCalls();
+  if (folded)
+    return (
+      <button type="button" className="side-link sample-mini" title="Try a sample call" aria-label="Try a sample call" onClick={() => begin(sampleCall(), "sample")}>
+        <PlayIcon />
+      </button>
+    );
   return (
     <button type="button" className="sample-card" onClick={() => begin(sampleCall(), "sample")}>
       <span className="sample-card-top">See how it works</span>
@@ -628,37 +653,59 @@ function Shell({ route, children }: { route: Route; children: ReactNode }) {
   const live = useLiveCall();
   const { begin } = useCalls();
   const here = (names: Route["name"][]) => (names.includes(route.name) ? "page" : undefined);
+  const [folded, setFoldedState] = useState(() => localStorage.getItem("mb-side") === "folded");
+  const setFolded = (f: boolean) => {
+    setFoldedState(f);
+    localStorage.setItem("mb-side", f ? "folded" : "open");
+  };
   if (wide) {
     return (
-      <div className="shell">
+      <div className="shell" data-folded={folded || undefined}>
         <aside className="sidebar">
           <Brand />
           <nav aria-label="App">
             <ul className="side-nav">
               <li>
-                <a className="side-link" href="/app" aria-current={here(["new"])} onClick={link("/app")}>
+                <a className="side-link" href="/app" title="New call" aria-current={here(["new"])} onClick={link("/app")}>
                   <KeysIcon />
-                  New call
+                  <span className="side-text">New call</span>
                 </a>
               </li>
               {live ? (
                 <li>
-                  <a className="side-link side-live" href="/app/call" data-tone={live.tone} aria-current={here(["call"])} onClick={link("/app/call")}>
+                  <a
+                    className="side-link side-live"
+                    href="/app/call"
+                    title={live.time ? `${live.label} ${live.time}` : live.label}
+                    data-tone={live.tone}
+                    aria-current={here(["call"])}
+                    onClick={link("/app/call")}
+                  >
                     <span className="side-light" aria-hidden />
-                    <span className="side-label">{live.label}</span>
-                    {live.time ? <span className="side-time">{live.time}</span> : null}
+                    <span className="side-label side-text">{live.label}</span>
+                    {live.time ? <span className="side-time side-text">{live.time}</span> : null}
                   </a>
                 </li>
               ) : null}
               <li>
-                <a className="side-link" href="/app/calls" aria-current={here(["calls", "past"])} onClick={link("/app/calls")}>
+                <a className="side-link" href="/app/calls" title="Past calls" aria-current={here(["calls", "past"])} onClick={link("/app/calls")}>
                   <ListIcon />
-                  Past calls
+                  <span className="side-text">Past calls</span>
                 </a>
               </li>
             </ul>
           </nav>
-          <SampleCard />
+          <SampleCard folded={folded} />
+          <button
+            type="button"
+            className="side-fold"
+            aria-expanded={!folded}
+            title={folded ? "Open the sidebar" : "Fold the sidebar"}
+            onClick={() => setFolded(!folded)}
+          >
+            <FoldIcon />
+            <span className="side-text">Fold</span>
+          </button>
         </aside>
         <div className="shell-main">{children}</div>
       </div>
