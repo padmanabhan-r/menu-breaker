@@ -12,6 +12,8 @@ export interface Transcriber {
   audio(ulawBase64: string): void;
   commit(): void;
   close(): void;
+  /** Closes once the transcripts still on their way are in, or after ms at most. */
+  closeSoon(ms: number): void;
 }
 
 export function openTranscriber(apiKey: string, onText: (text: string) => void, log: (m: string) => void): Transcriber {
@@ -30,8 +32,8 @@ export function openTranscriber(apiKey: string, onText: (text: string) => void, 
 
   const settle = (text: string) => {
     const t = pending.shift();
-    if (t === undefined) return;
-    clearTimeout(t);
+    if (t !== undefined) clearTimeout(t);
+    // A transcript that comes back after its wait ran out is still what the line said: pass it on, late.
     if (text) onText(text);
   };
 
@@ -59,7 +61,7 @@ export function openTranscriber(apiKey: string, onText: (text: string) => void, 
     s.on("error", (e) => log(`stt socket error: ${e.message}`));
     s.on("close", () => {
       if (socket === s) socket = null;
-      while (pending.length) settle("");
+      for (const t of pending.splice(0)) clearTimeout(t);
     });
   };
 
@@ -76,7 +78,12 @@ export function openTranscriber(apiKey: string, onText: (text: string) => void, 
     },
     commit() {
       if (closed) return;
-      pending.push(setTimeout(() => settle(""), COMMIT_TIMEOUT_MS));
+      const timer = setTimeout(() => {
+        const i = pending.indexOf(timer);
+        if (i >= 0) pending.splice(i, 1);
+        log("stt: a transcript is late");
+      }, COMMIT_TIMEOUT_MS);
+      pending.push(timer);
       write({ message_type: "input_audio_chunk", audio_base_64: "", commit: true, sample_rate: 8000 });
     },
     close() {
@@ -84,6 +91,11 @@ export function openTranscriber(apiKey: string, onText: (text: string) => void, 
       queued.length = 0;
       socket?.close();
       socket = null;
+    },
+    closeSoon(ms: number) {
+      if (closed) return;
+      if (!pending.length) return this.close();
+      setTimeout(() => this.close(), ms);
     },
   };
 }

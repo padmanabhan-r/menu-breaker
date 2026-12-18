@@ -5,6 +5,15 @@
  */
 export const FRAME_BYTES = 160; // 20 ms at 8000 samples a second
 const SILENCE_DBFS = -45;
+/**
+ * Some lines are never quite silent: while they wait for keys there is a steady hiss above the fixed level. Quiet is
+ * judged against the line's own floor too: the quietest frames of the last few seconds, plus a margin. The
+ * threshold never rises past a level where speech would count as quiet.
+ */
+const FLOOR_FRAMES = 250; // 5 s of history
+const FLOOR_PERCENTILE = 0.1;
+const FLOOR_MARGIN_DB = 10;
+const QUIET_CAP_DBFS = -28;
 const PRE_ROLL = 5; // 100 ms kept from before the speech starts
 const PAUSE_FRAMES = 45; // 900 ms of quiet ends an utterance
 const MAX_FRAMES = 750; // 15 s at most, so hold music is still read now and then
@@ -18,14 +27,19 @@ function ulawToPcm(byte: number): number {
 }
 const PCM = Int16Array.from({ length: 256 }, (_, b) => ulawToPcm(b));
 
-export function isSilent(frame: Uint8Array): boolean {
+/** A frame's level in dB below full scale; -120 for digital silence. */
+export function levelDb(frame: Uint8Array): number {
   let sum = 0;
   for (const b of frame) {
     const s = PCM[b] ?? 0;
     sum += s * s;
   }
   const rms = Math.sqrt(sum / Math.max(1, frame.length));
-  return rms === 0 || 20 * Math.log10(rms / 32768) < SILENCE_DBFS;
+  return rms === 0 ? -120 : 20 * Math.log10(rms / 32768);
+}
+
+export function isSilent(frame: Uint8Array): boolean {
+  return levelDb(frame) < SILENCE_DBFS;
 }
 
 export interface UtteranceSink {
@@ -42,6 +56,7 @@ export class Utterances {
   private frames = 0;
   private quiet = 0;
   private preRoll: Uint8Array[] = [];
+  private levels: number[] = [];
 
   constructor(private readonly sink: UtteranceSink) {}
 
@@ -55,8 +70,19 @@ export class Utterances {
     this.rest = all.slice(at);
   }
 
+  /** Quiet for this line: below the fixed level, or close to the line's own background. */
+  private quietThreshold(): number {
+    if (this.levels.length < 25) return SILENCE_DBFS;
+    const sorted = [...this.levels].sort((a, b) => a - b);
+    const floor = sorted[Math.floor(sorted.length * FLOOR_PERCENTILE)] ?? -120;
+    return Math.max(SILENCE_DBFS, Math.min(floor + FLOOR_MARGIN_DB, QUIET_CAP_DBFS));
+  }
+
   private frame(f: Uint8Array): void {
-    const silent = isSilent(f);
+    const db = levelDb(f);
+    this.levels.push(db);
+    if (this.levels.length > FLOOR_FRAMES) this.levels.shift();
+    const silent = db < this.quietThreshold();
     if (!this.open) {
       if (silent) {
         this.preRoll = [...this.preRoll, f].slice(-PRE_ROLL);

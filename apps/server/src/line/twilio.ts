@@ -156,7 +156,11 @@ export class TwilioLine implements Line {
   /** The Media Stream for this call opened. */
   streamStarted(): void {
     if (this.stt) return;
-    this.stt = openTranscriber(this.c.elevenLabsKey, (text) => this.h?.heard({ text }), this.log);
+    this.stt = openTranscriber(
+      this.c.elevenLabsKey,
+      (text) => (this.endedOnce ? this.log(`heard after the line ended: ${text}`) : this.h?.heard({ text })),
+      this.log,
+    );
     const stt = this.stt;
     this.utterances = new Utterances({ audio: (b) => stt.audio(b), end: () => stt.commit() });
   }
@@ -273,7 +277,9 @@ export class TwilioLine implements Line {
   private end(reason: "hung_up" | "company_hung_up" | "failed", detail?: FailDetail) {
     if (this.endedOnce) return;
     this.endedOnce = true;
-    this.stt?.close();
+    // The last words before a hang-up are often still being transcribed: wait a moment for them, for the log.
+    this.utterances?.flush();
+    this.stt?.closeSoon(3000);
     this.h?.ended(reason, detail);
     setTimeout(() => twilioLines.delete(this.callId), 60_000);
   }

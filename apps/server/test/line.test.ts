@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { FRAME_BYTES, Utterances, isSilent } from "../src/line/audio";
+import { FRAME_BYTES, Utterances, isSilent, levelDb } from "../src/line/audio";
 import { dialable } from "../src/line/dial-rules";
 
 const SILENT = 0xff; // μ-law for 0
@@ -36,6 +36,26 @@ describe("utterances", () => {
     const all = Buffer.alloc(FRAME_BYTES * 10, LOUD);
     for (let i = 0; i < all.length; i += 70) u.push(all.subarray(i, i + 70).toString("base64"));
     expect(sent).toBe(10);
+  });
+
+  it("ends a line that waits in a steady hiss instead of silence", () => {
+    // A μ-law byte whose level sits a little above the fixed silence level, like a line's hiss while it waits for keys.
+    let hiss = 0;
+    for (let b = 0; b < 256; b++) {
+      const db = levelDb(new Uint8Array(FRAME_BYTES).fill(b));
+      if (db > -42 && db < -36) {
+        hiss = b;
+        break;
+      }
+    }
+    expect(levelDb(new Uint8Array(FRAME_BYTES).fill(hiss))).toBeGreaterThan(-45);
+    let ends = 0;
+    const u = new Utterances({ audio: () => {}, end: () => ends++ });
+    u.push(frames(hiss, 100)); // the line's background
+    ends = 0;
+    u.push(frames(LOUD, 100)); // the prompt
+    u.push(frames(hiss, 60)); // then the hiss again, well short of the 15 s cap
+    expect(ends).toBe(1);
   });
 
   it("knows silence from sound", () => {
