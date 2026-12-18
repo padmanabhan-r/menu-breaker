@@ -16,40 +16,83 @@ for (let i = 0; i < 256; i++) {
   ULAW[i] = ((u & 0x80 ? 0x84 - magnitude : magnitude - 0x84) / 32768) * 1.0;
 }
 
-/** Plays the call's own audio. Created from a tap, since browsers only start sound after one. */
+/**
+ * The player, in the audio thread: each side of the call has its own queue of samples, and both are mixed into one
+ * steady stream. It starts once a quarter second is waiting, so network jitter never leaves a gap, and if a side
+ * runs dry it waits for that cushion again rather than clicking in and out.
+ */
+const WORKLET = `
+class CallPlayer extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.q = { company: [], assistant: [] };
+    this.at = { company: 0, assistant: 0 };
+    this.held = { company: 0, assistant: 0 };
+    this.on = { company: false, assistant: false };
+    this.gain = { company: 1, assistant: 0.7 };
+    this.port.onmessage = (e) => {
+      const { track, samples } = e.data;
+      this.q[track].push(samples);
+      this.held[track] += samples.length;
+    };
+  }
+  process(_inputs, outputs) {
+    const out = outputs[0][0];
+    out.fill(0);
+    for (const track of ["company", "assistant"]) {
+      if (!this.on[track]) {
+        if (this.held[track] < 2000) continue;
+        this.on[track] = true;
+      }
+      const q = this.q[track];
+      for (let i = 0; i < out.length; i++) {
+        const head = q[0];
+        if (!head) { this.on[track] = false; break; }
+        out[i] += head[this.at[track]++] * this.gain[track];
+        this.held[track]--;
+        if (this.at[track] >= head.length) { q.shift(); this.at[track] = 0; }
+      }
+    }
+    return true;
+  }
+}
+registerProcessor("call-player", CallPlayer);
+`;
+
+/**
+ * Plays the call's own audio. Created from a tap, since browsers only start sound after one. The page runs at the
+ * phone line's own rate (8 kHz), so the call is converted for the speakers once, as one continuous stream: pieces
+ * converted one by one click at every joint.
+ */
 export class CallAudio {
-  private readonly ctx = new AudioContext();
-  private readonly next: Record<AudioTrack, number> = { company: 0, assistant: 0 };
-  private readonly out: Record<AudioTrack, GainNode>;
+  private readonly ctx = new AudioContext({ sampleRate: 8000 });
+  private node: AudioWorkletNode | null = null;
+  private readonly early: { track: AudioTrack; samples: Float32Array }[] = [];
 
   constructor() {
-    const gain = (v: number) => {
-      const g = this.ctx.createGain();
-      g.gain.value = v;
-      g.connect(this.ctx.destination);
-      return g;
-    };
-    this.out = { company: gain(1), assistant: gain(0.7) };
+    const url = URL.createObjectURL(new Blob([WORKLET], { type: "text/javascript" }));
+    void this.ctx.audioWorklet
+      .addModule(url)
+      .then(() => {
+        if (this.ctx.state === "closed") return;
+        this.node = new AudioWorkletNode(this.ctx, "call-player", { outputChannelCount: [1] });
+        this.node.connect(this.ctx.destination);
+        for (const m of this.early.splice(0)) this.node.port.postMessage(m, [m.samples.buffer]);
+      })
+      .finally(() => URL.revokeObjectURL(url));
   }
 
   play(track: AudioTrack, base64: string): void {
     const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
     if (!bytes.length) return;
-    const buffer = this.ctx.createBuffer(1, bytes.length, 8000);
-    const samples = buffer.getChannelData(0);
+    const samples = new Float32Array(bytes.length);
     for (let i = 0; i < bytes.length; i++) samples[i] = ULAW[bytes[i]!]!;
-    const src = this.ctx.createBufferSource();
-    src.buffer = buffer;
-    src.connect(this.out[track]);
-    const now = this.ctx.currentTime;
-    // A small cushion absorbs network jitter; if playback falls more than a second behind, it catches up.
-    let at = Math.max(this.next[track], now + 0.15);
-    if (at - now > 1) at = now + 0.15;
-    src.start(at);
-    this.next[track] = at + buffer.duration;
+    if (this.node) this.node.port.postMessage({ track, samples }, [samples.buffer]);
+    else this.early.push({ track, samples });
   }
 
   close(): void {
+    this.node?.disconnect();
     void this.ctx.close();
   }
 }
