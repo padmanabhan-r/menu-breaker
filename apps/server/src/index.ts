@@ -34,6 +34,9 @@ const practiceStarts = new Map<string, number[]>();
 /** Company lookups are a paid search each, so visitors get a few an hour; the owner's key is not limited. */
 const LOOKUPS_PER_HOUR = Number(process.env.MB_LOOKUPS_PER_HOUR ?? 5);
 const lookupStarts = new Map<string, number[]>();
+/** Numbers the lookup found on the web, with the page each came from: visitors may call these as well as the listed companies. */
+const foundNumbers = new Set<string>();
+const toE164 = (display: string) => `+1${display.replace(/\D/g, "").slice(-10)}`;
 
 function underLimit(starts: Map<string, number[]>, ip: string, perHour: number): boolean {
   const hourAgo = Date.now() - 3_600_000;
@@ -59,8 +62,8 @@ const publicToday = { day: "", count: 0 };
 function publicAllowed(ip: string): string | null {
   const day = new Date().toISOString().slice(0, 10);
   if (publicToday.day !== day) Object.assign(publicToday, { day, count: 0 });
-  if (publicToday.count >= PUBLIC_PER_DAY) return "Today's real calls are used up. Try the practice line, or come back tomorrow.";
-  if (!underLimit(publicStarts, ip, PUBLIC_PER_HOUR)) return "That's a lot of real calls from here. Try again in an hour, or try the practice line.";
+  if (publicToday.count >= PUBLIC_PER_DAY) return "Today's real calls are used up. Watch the sample call, or come back tomorrow.";
+  if (!underLimit(publicStarts, ip, PUBLIC_PER_HOUR)) return "That's a lot of real calls from here. Try again in an hour, or watch the sample call.";
   publicToday.count++;
   return null;
 }
@@ -135,11 +138,13 @@ app.post<{ Body: { name?: unknown; goal?: unknown } }>("/api/lookup", async (req
   }
   try {
     const found = await findCompany(model, process.env.MONID_API_KEY!, { name, goal }, (m) => app.log.info(m));
-    if (!found) return reply.code(404).send({ error: `No customer-service number for ${name} turned up. Type it in yourself.` });
+    if (!found) return reply.code(404).send({ error: `No customer-service number for ${name} turned up. Pick a listed company instead.` });
+    foundNumbers.add(found.number);
+    for (const o of found.others) foundNumbers.add(toE164(o.display));
     return found;
   } catch (e) {
     app.log.warn(`lookup failed: ${String(e)}`);
-    return reply.code(502).send({ error: "The lookup didn't work just now. Type the number in yourself, or try again." });
+    return reply.code(502).send({ error: "The lookup didn't work just now. Try again, or pick a listed company." });
   }
 });
 
@@ -174,7 +179,9 @@ app.post<{ Body: StartBody }>("/api/calls", async (req, reply) => {
     const listed = listedCompany(req.body.company?.id);
     if (!owner) {
       if (!PUBLIC_CALLS || !browserJoin(phone)) return reply.code(403).send({ error: "Real calls are placed by this server's owner for now." });
-      if (!listed) return reply.code(403).send({ error: "Pick one of the listed companies." });
+      // Beside the listed companies, a visitor may call a number the lookup found on the web, never one typed in.
+      const number = typeof req.body.company?.number === "string" ? req.body.company.number.replace(/[^\d+]/g, "") : "";
+      if (!listed && !foundNumbers.has(number)) return reply.code(403).send({ error: "Pick a listed company, or find the company's number first." });
       const refused = publicAllowed(req.ip);
       if (refused) return reply.code(429).send({ error: refused });
     }

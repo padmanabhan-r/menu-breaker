@@ -847,6 +847,7 @@ function NewCall() {
       const f = await lookupCompany(company.trim(), reason.trim());
       setFound(f);
       setNumber(f.number);
+      if (f.company) setCompany(f.company);
     } catch (err) {
       setError(err instanceof Error ? err.message : "The lookup didn't work just now.");
     } finally {
@@ -858,7 +859,8 @@ function NewCall() {
     e.preventDefault();
     if (starting) return;
     if (!choice) return setError("Choose a company to call.");
-    if (choice === OTHER && (company.trim().length < 2 || number.trim().length < 10)) return setError("Type the company's name and its toll-free number.");
+    if (choice === OTHER && company.trim().length < 2) return setError("Type the company's name.");
+    if (choice === OTHER && number.trim().length < 10) return setError(owner ? "Find their number, or type it in." : "Find their number first.");
     if (reason.trim().length < 3) return setError("Say in a line what the call is about.");
     if (!agreed) return setError("Tick “I understand and agree” to start the call.");
     askToNotify();
@@ -912,7 +914,7 @@ function NewCall() {
                     {c.name}
                   </option>
                 ))}
-                {owner ? <option value={OTHER}>Type their number instead…</option> : null}
+                {server?.lookup || owner ? <option value={OTHER}>Another company…</option> : null}
               </select>
               {picked ? (
                 <span className="field-hint">
@@ -921,7 +923,7 @@ function NewCall() {
               ) : null}
             </label>
             {choice === OTHER ? (
-              <>
+              <div className="find">
                 <label className="field">
                   <span className="field-label">Company</span>
                   <span className="field-row">
@@ -931,29 +933,55 @@ function NewCall() {
                       onChange={(e) => {
                         setCompany(e.target.value);
                         setFound(null);
+                        if (!owner) setNumber("");
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          void find();
+                        }
                       }}
                       placeholder="Delta Air Lines"
                     />
-                    {server?.lookup ? (
-                      <button type="button" className="mb-button field-find" data-variant="secondary" onClick={find} disabled={finding}>
-                        {finding ? "Looking…" : "Find its number"}
-                      </button>
-                    ) : null}
+                    <button type="button" className="mb-button field-find" data-variant="secondary" onClick={find} disabled={finding}>
+                      {finding ? "Searching…" : "Find its number"}
+                    </button>
                   </span>
+                  {!found && !finding ? <span className="field-hint">It searches the web for their customer-service line. US and Canadian toll-free numbers only.</span> : null}
                 </label>
+                {finding ? <p className="find-status">Searching the web for {company.trim()}'s customer-service line…</p> : null}
                 {found ? (
-                  <p className="field-hint" aria-live="polite">
-                    <strong>{found.display}</strong> {found.label} · found on{" "}
-                    <a href={found.source.url} target="_blank" rel="noreferrer">
-                      {hostOf(found.source.url)}
-                    </a>
-                  </p>
+                  <div className="found" aria-live="polite">
+                    <span className="field-label">Their number</span>
+                    <ul className="found-list" role="radiogroup" aria-label="Their number">
+                      {[{ display: found.display, label: found.label }, ...found.others].map((o) => {
+                        const e164 = `+1${o.display.replace(/\D/g, "").slice(-10)}`;
+                        return (
+                          <li key={o.display}>
+                            <button type="button" role="radio" aria-checked={number === e164} className="found-item" onClick={() => setNumber(e164)}>
+                              <strong>{o.display}</strong>
+                              <span>{o.label}</span>
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                    <p className="field-hint">
+                      {found.hours ? `${found.hours} · ` : ""}Found on{" "}
+                      <a href={found.source.url} target="_blank" rel="noreferrer">
+                        {hostOf(found.source.url)}
+                      </a>
+                      , in the page's own words.
+                    </p>
+                  </div>
                 ) : null}
-                <label className="field">
-                  <span className="field-label">Their customer-service number</span>
-                  <input className="field-input" value={number} onChange={(e) => setNumber(e.target.value)} placeholder="+18005551234" inputMode="tel" autoComplete="off" />
-                </label>
-              </>
+                {owner ? (
+                  <label className="field">
+                    <span className="field-label">Or type their number</span>
+                    <input className="field-input" value={number} onChange={(e) => setNumber(e.target.value)} placeholder="+18005551234" inputMode="tel" autoComplete="off" />
+                  </label>
+                ) : null}
+              </div>
             ) : null}
             <label className="field">
               <span className="field-label">What the call is about</span>
@@ -979,7 +1007,7 @@ function NewCall() {
               </p>
             ) : null}
             <button type="submit" className="mb-button call-button" data-variant="primary" disabled={starting}>
-              {starting ? "Calling…" : picked ? `Call ${picked.short}` : "Start the call"}
+              {starting ? "Calling…" : picked ? `Call ${picked.short}` : choice === OTHER && company.trim() && number ? `Call ${company.trim()}` : "Start the call"}
             </button>
             {!owner ? <p className="field-hint">Each call runs up to 20 minutes. Two calls an hour from each visitor.</p> : null}
           </form>
