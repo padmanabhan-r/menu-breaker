@@ -1,0 +1,15 @@
+{
+  "name": "Menu Breaker",
+  "short_name": "Menu Breaker",
+  "description": "It calls the company, works the phone menu and waits on hold. You join when a person answers.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#15171a",
+  "theme_color": "#15171a",
+  "icons": [
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml" }
+  ]
+}
