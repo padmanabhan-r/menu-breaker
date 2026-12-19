@@ -24,6 +24,9 @@ export const BOT_ANSWER = "I'm an automated assistant calling for a customer.";
 /** Outside a hold queue, a person is only believed from a whole sentence of at least this many words. */
 const MIN_PERSON_WORDS = 5;
 const MAX_PRESSES = 12;
+/** A short answer may be given this many times in a call; a longer sentence once. */
+const SHORT_ANSWER_WORDS = 3;
+const SHORT_ANSWER_TIMES = 3;
 /** Words kept from what the line said since the last key or spoken phrase. */
 const HEARD_SINCE_CHARS = 1200;
 
@@ -64,6 +67,8 @@ const DIGIT_WORDS: Record<string, string> = { zero: "0", one: "1", two: "2", thr
 const OTHER_LANGUAGE = /espa[nñ]ol|spanish|oprima|appuyez|\bpara\b|fran[cç]ais|french|marque/i;
 const OPTIONAL_EXTRA = /survey|call ?back|text message|receive a text|\bsms\b|send you a (text|link)/i;
 const BOT_QUESTION = /\b(am i|are you)\s+(talking|speaking) (to|with) (a |an )?(bot|robot|machine|computer|real person|human|automated)|\bare you (a |an )?(bot|robot|real person|human|machine|automated)\b/i;
+/** "To continue without a membership, please say continue": a way past a number that is spoken, not keyed. */
+const SPOKEN_WAY_ROUND = /\bsay\s+["“']?(continue|skip|next|none|other|agent|representative|operator)["”']?(?=[\s.,!?]|$)/i;
 const ASKS_FOR_PERSON = /\b(agent|representative|a person|a human|someone|operator|customer (service|care))\b/i;
 /** Never said for the caller unless they typed it on the page. */
 const PRIVATE_WORDS = /\b(card|date of birth|birthday|pin|password|cvv|security code|social security|expir\w*|payment details)\b/i;
@@ -334,12 +339,15 @@ export class CallSession {
    * most twice and never twice in a row, and never digits or private details the user did not type.
    */
   private async speak(text: string, why = ""): Promise<boolean> {
-    const said = this.said.map(norm);
+    const times = this.said.filter((t) => norm(t) === norm(text)).length;
+    // "Yes", "No, thank you", "Continue" answer questions that come round again (a callback offer on hold); a longer
+    // sentence said twice is a loop.
+    const short = text.split(/\s+/).length <= SHORT_ANSWER_WORDS;
     const asksForPerson = ASKS_FOR_PERSON.test(text);
     const refuse =
       this.pressed.length >= MAX_PRESSES
         ? "enough said"
-        : said.includes(norm(text)) && text !== BOT_ANSWER
+        : text !== BOT_ANSWER && times >= (short ? SHORT_ANSWER_TIMES : 1)
           ? "already said"
           : asksForPerson && (this.personAsks >= 2 || this.lastSaidAskedForPerson)
             ? "asked for a person enough"
@@ -535,6 +543,12 @@ export class CallSession {
         return { kind: "other", why: "Not sure yet that a person answered" };
       }
       return reading;
+    }
+    // Asked for a number the goal does not give, with a word that goes on without it: say the word.
+    const wayRound = SPOKEN_WAY_ROUND.exec(text)?.[1];
+    if (reading.kind === "question" && wayRound && !/\d{4,}/.test(this.o.goal)) {
+      const say = wayRound[0]!.toUpperCase() + wayRound.slice(1).toLowerCase();
+      return { kind: "voice", prompt: reading.question, say, why: "Go on without a number" };
     }
     if (ownName && !this.botLine && !RECORDING.test(text) && !repeat && (reading.kind === "other" || reading.kind === "hold")) {
       return { kind: "person", why: `${name} gave their name` };

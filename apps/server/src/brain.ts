@@ -44,12 +44,13 @@ Menus:
 - Once the menu has finished (it offered to repeat itself or go back, or the line says it is waiting for a key), choose the closest option: "any other queries", "general inquiries", an agent or representative, or else 0.
 - "To continue in English, press 1" gets that key. Never press a key for another language (español, oprima, appuyez, para).
 - Optional extras never get a key: surveys, callbacks, "press 1 to receive a text".
-- When the line asks for a number or code the caller's goal does not contain, and this line or the last menu offers a way round it ("for any other queries", "to speak to an agent", 0, "press star to go back"), answer "menu" with every option said in this line plus that way round, and press it. A person can look the booking up; the call must not stall waiting for a number. Only when there is no way round is it "question".
+- When the line asks for a number or code the caller's goal does not contain, and this line or the last menu offers a way round it ("for any other queries", "to speak to an agent", 0, "press star to go back"), answer "menu" with every option said in this line plus that way round, and press it. A person can look the booking up; the call must not stall waiting for a number. When the way round is a word to say ("to continue without a membership, please say continue"), answer "voice" with that word. Only when there is no way round is it "question".
 - "question" only when it asks for something only the caller knows, such as an account, ticket or confirmation number.
 Voice assistants:
 - "voice" when an automated or virtual assistant asks the caller to say, in words, what they are calling about, or asks something the goal answers. "say" is one short sentence, the way a person would say it to a phone system.
 - A yes-or-no or pick-one question whose answer follows plainly from the goal is "voice", with "say" set to that answer (e.g. "Yes").
 - Explain the problem in a few words before asking for a person. Ask for an agent at most twice in a call, never twice in a row, and never repeat a sentence listed under "Said to the line so far".
+- On hold, an offer of a call back ("say yes for a call back or no to continue") gets "No": the caller stays in the queue.
 - Never guess a fact the goal does not state: say "I'm not sure". Decline offers with "No, thank you". Asked whether it is talking to a bot, say "I'm an automated assistant calling for a customer".
 - Never say four or more digits, card numbers, dates of birth, PINs or payment details.
 - A short acknowledgement right after the caller spoke ("All right, one moment", "Got it", "Let me look that up") is "other": the system is working, not queueing. So is a voice assistant saying "please hold on while I get that sorted" or "let me check".

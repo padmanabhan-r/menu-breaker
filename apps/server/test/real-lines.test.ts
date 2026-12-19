@@ -305,6 +305,30 @@ describe("speaking to a voice assistant", () => {
     await c.session.act({ kind: "hang_up" });
   });
 
+  it("says the word that goes on without a number it was never given, instead of keying 0", async () => {
+    // Air Canada, 19 Dec: the reader called this a question, and 0 went in as a wrong membership number.
+    const c = await call(() => ({ kind: "question", question: "Aeroplan number", answerKind: "account_number", why: "" }));
+    c.state.quiet = 60_000;
+    c.heard("If you're an Aeroplan member, please say or enter your Aeroplan number for profile access. To continue without a membership, please say continue.");
+    await c.until(() => c.said.length === 1);
+    expect(c.said).toEqual(["Continue"]);
+    await c.pause(150);
+    expect(c.pressed).toEqual([]);
+    await c.session.act({ kind: "hang_up" });
+  });
+
+  it("answers a question that comes round again with the same short answer, like a call-back offer on hold", async () => {
+    // Air Canada, 19 Dec: "No, thank you" to a link offer, then the hold queue's call-back offer got no answer.
+    const c = await call(() => ({ kind: "voice", prompt: "", say: "No, thank you", why: "" }));
+    c.state.quiet = 60_000;
+    c.handlers().heard({ text: "Would you like me to send you a link that provides more information about that subject? Yes or no?" });
+    await c.until(() => c.said.length === 1);
+    c.handlers().heard({ text: "Would you like next available agent to call you back? Say yes for call back or no to continue." });
+    await c.until(() => c.said.length === 2);
+    expect(c.said).toEqual(["No, thank you", "No, thank you"]);
+    await c.session.act({ kind: "hang_up" });
+  });
+
   it("says it is an automated assistant when asked, and never reads words the line began while it spoke", async () => {
     const c = await call(() => ({ kind: "other", why: "" }));
     c.heard("Am I talking to a bot?");
