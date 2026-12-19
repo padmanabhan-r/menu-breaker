@@ -265,6 +265,20 @@ describe("people, bots and hold", () => {
     await c.session.act({ kind: "hang_up" });
   });
 
+  it("never takes the quiet after a menu it did not answer for hold music", async () => {
+    // Verizon, 19 Dec: a new-customer menu got no key, the line waited 20 s, and that wait was called the queue.
+    const c = await call(() => menu([["1", "New prepaid service"], ["3", "Purchase a new phone"]], null));
+    c.handlers().heard({ text: "Welcome." });
+    await c.until(() => c.reads.length >= 1);
+    await c.session.act({ kind: "press_key", keys: "*" });
+    c.heard("If you'd like to start new prepaid service, press one. If you'd like to purchase a new phone, three.");
+    await c.until(() => has(c.events, "menu_heard"));
+    c.state.quiet = 0;
+    await c.pause(400);
+    expect(has(c.events, "on_hold")).toBe(false);
+    await c.session.act({ kind: "hang_up" });
+  });
+
   it("never takes a hold recording for a person", async () => {
     const c = await call((user) => (user.includes("estimated wait") ? { kind: "hold", announcement: "wait" } : { kind: "person", why: "Sounds friendly" }));
     c.heard("Your estimated wait time is four minutes.");

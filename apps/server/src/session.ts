@@ -76,7 +76,7 @@ const ASKS_FOR_PERSON = /\b(agent|representative|a person|a human|someone|operat
 const PRIVATE_WORDS = /\b(card|date of birth|birthday|pin|password|cvv|security code|social security|expir\w*|payment details)\b/i;
 
 const WAITING_FOR_KEY =
-  'The line is waiting for a key now: choose the closest option — "any other queries", "general inquiries", an agent — or 0.';
+  'The line is waiting for a key now and will hang up soon: "press" must not be null. Choose the closest option — "any other queries", "general inquiries", an agent, the option nearest the goal even if imperfect — or 0.';
 
 type Phase = "planned" | "dialling" | "menus" | "hold" | "person" | "joined" | "ended";
 
@@ -146,6 +146,8 @@ export class CallSession {
   private zeroForNumber = false;
   private lastActionAt = 0;
   private lastWordsAt = 0;
+  /** A menu was heard since the last key or phrase: a quiet wait after it is the menu waiting for a key, not hold. */
+  private menuSinceAction = false;
   /** Since the last action or words: ticks counted, and how many of them had sound on the line. */
   private soundTicks = { all: 0, loud: 0 };
   private ticker: ReturnType<typeof setInterval> | null = null;
@@ -306,6 +308,7 @@ export class CallSession {
     if (
       this.phase === "menus" &&
       this.lastActionAt &&
+      !this.menuSinceAction &&
       now - Math.max(this.lastActionAt, this.lastWordsAt) >= this.waits.music &&
       this.quietMs() < this.waits.sound &&
       this.soundTicks.loud >= this.soundTicks.all * this.waits.musicShare
@@ -329,6 +332,7 @@ export class CallSession {
   private acted() {
     this.lastActionAt = Date.now();
     this.soundTicks = { all: 0, loud: 0 };
+    this.menuSinceAction = false;
     this.heardSince = [];
     this.awaiting = null;
     this.nudged = false;
@@ -490,6 +494,7 @@ export class CallSession {
     switch (reading.kind) {
       case "menu": {
         if (reading.options.length) this.lastMenu = carriesOn ? addOptions(this.lastMenu, reading.options) : reading.options;
+        if (reading.options.length && !before) this.menuSinceAction = true;
         if (pieces.length) this.emit({ type: "menu_heard", prompt: reading.prompt || text, options: reading.options });
         const choice = this.choose(reading.press, reading.why, before, ASKS_NUMBER.test(newText));
         if (choice.keys) await this.pressKey(choice.keys, choice.reason, choice.retry);
