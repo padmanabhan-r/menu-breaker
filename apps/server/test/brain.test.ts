@@ -48,7 +48,9 @@ describe("the reader on an unfamiliar line", () => {
     expect(reading).toMatchObject({ kind: "menu", press: "6" });
     const [system, user] = sent[0]!;
     expect(system!.content).toContain(MENU_CHECKLIST);
-    for (const rule of ["name this menu by the option that led to it", "skip self-service options that will ask for one", "any other queries", "never choose an option that makes a new booking", "A notice that offers no keys", "answer \"menu\" again at once"]) {
+    for (const rule of ["name this menu by the option that led to it", "skip self-service options that will ask for one", "any other queries", "never choose an option that makes a new booking", "A notice that offers no keys", "answer \"menu\" again at once",
+      // Verizon, 19 Dec: "start new prepaid service" led to keypad activation and a ZIP code; "purchase a new phone" is sales.
+      "activate a phone or SIM", "a sales option (\"purchase a new phone\""]) {
       expect(system!.content).toContain(rule);
     }
     expect(user!.content).toContain("Key pressed last: 3");
