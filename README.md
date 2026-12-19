@@ -91,8 +91,9 @@ and you join from the browser.
 </table>
 
 2. **It works the menu.** Twilio places the call and streams the audio. ElevenLabs turns the recording into text as it
-   speaks. The model reads each line, decides whether it is a menu, a question, hold or a person, and presses the key
-   that fits your reason. Each choice is drawn on a map as it happens, and the screen shows the options as cards. Tap
+   speaks. The model reads each line, decides whether it is a menu, a question, hold or a person, and presses the key,
+   or says the phrase a voice menu asks for, that fits your reason. Each choice is drawn on a map as it happens, and
+   the screen shows the options as cards. Tap
    another one and that key goes down the line instead.
 
 <img src="assets/screens/menu.jpg" width="100%" alt="A live practice call: the menu map with 2 then 1 chosen, and the AI-drawn screen listing the menu options with the chosen one marked" />
@@ -178,7 +179,7 @@ Measured on real runs between 17 and 18 December 2026. Nothing here is scripted.
 | Finding a number | Delta Air Lines: 800-221-1212, found on delta.com, with three other lines, in about 15 s | Live lookup through Monid on the deployed app |
 | Lookup cost | $0.002 a search, kept for a week per company | Monid's own billing per run |
 | Cost of one practice call | About one US cent of model credit | Token counts of a whole simulated call |
-| Tests | 70 passing | `pnpm test` |
+| Tests | 82 passing | `pnpm test` |
 
 ## The tech, part by part
 
