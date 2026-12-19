@@ -324,21 +324,31 @@ describe("people, bots and hold", () => {
     await c.session.act({ kind: "hang_up" });
   });
 
+  it("never presses a key that only pauses for a number the caller does not have", async () => {
+    // Xfinity, 19 Dec: "If you need a minute to look it up, press star" brought the account number question back each time.
+    const c = await call(() => menu([["*", "If you need a minute to look it up"]], "*"));
+    c.heard("Say or enter your account number now. If you need a minute to look it up, press star.");
+    await c.until(() => c.reads.length >= 1);
+    await c.pause(30);
+    expect(c.pressed).toEqual([]);
+    await c.session.act({ kind: "hang_up" });
+  });
+
   it("never goes round a loop of keys a third time", async () => {
-    // Xfinity, 19 Dec: "If you need a minute to look it up, press star" / "when you're ready, press one", five times, until no keys were left.
+    // Xfinity, 19 Dec: star then one, five times over, until no keys were left.
     const c = await call((user) =>
       user.includes("goes round the same loop")
-        ? menu([["*", "Need a minute"]], null)
+        ? menu([["*", "Other options"]], null)
         : user.includes("press star")
-          ? menu([["*", "Need a minute to look it up"]], "*")
+          ? menu([["*", "Other options"]], "*")
           : menu([["1", "Continue"]], "1"),
     );
     for (let i = 0; i < 3; i++) {
-      c.heard(`Say or enter your account number now. If you need a minute to look it up, press star. (${i})`);
+      c.heard(`Say or enter your account number now. For other options, press star. (${i})`);
       await c.until(() => c.reads.length >= 2 * i + 1);
       await c.pause(10);
       if (i === 2) break;
-      c.heard(`Okay, I'll wait. When you're ready to continue, just press one on your telephone keypad. (${i})`);
+      c.heard(`To go on, press one. (${i})`);
       await c.until(() => c.pressed.length === 2 * i + 2);
     }
     await c.until(() => c.reads.some((r) => r.includes("goes round the same loop")));
