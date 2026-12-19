@@ -179,7 +179,7 @@ Measured on real runs between 17 and 18 December 2026. Nothing here is scripted.
 | Finding a number | Delta Air Lines: 800-221-1212, found on delta.com, with three other lines, in about 15 s | Live lookup through Monid on the deployed app |
 | Lookup cost | $0.002 a search, kept for a week per company | Monid's own billing per run |
 | Cost of one practice call | About one US cent of model credit | Token counts of a whole simulated call |
-| Tests | 89 passing | `pnpm test` |
+| Tests | 90 passing | `pnpm test` |
 
 ## The tech, part by part
 
