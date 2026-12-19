@@ -178,7 +178,7 @@ Measured on real runs between 17 and 18 December 2026. Nothing here is scripted.
 | Finding a number | Delta Air Lines: 800-221-1212, found on delta.com, with three other lines, in about 15 s | Live lookup through Monid on the deployed app |
 | Lookup cost | $0.002 a search, kept for a week per company | Monid's own billing per run |
 | Cost of one practice call | About one US cent of model credit | Token counts of a whole simulated call |
-| Tests | 69 passing | `pnpm test` |
+| Tests | 70 passing | `pnpm test` |
 
 ## The tech, part by part
 
@@ -236,7 +236,7 @@ line. Real calls need the Twilio and ElevenLabs keys below.
 | `MB_PRACTICE_PER_HOUR`, `MB_LOOKUPS_PER_HOUR` | Optional. Practice calls and number searches per visitor per hour, 6 and 5 |
 | `MB_MAX_CALLS` | Optional. Calls at once, 3 |
 | `MB_TEST_NUMBERS` | Optional. Extra numbers real calls may dial, comma separated |
-| `MB_NO_RING` | Optional. `1` ends the call when a person answers, for test runs |
+| `MB_NO_RING` | Optional. `1` makes test runs say who is calling, apologise and hang up when a person answers |
 | `MB_PORT`, `MB_HOST`, `MB_TRUST_PROXY`, `MB_LOG` | Optional. Server port, address, proxy headers and log level |
 | `SCREEN_MODEL`, `DECISION_MODEL`, `MB_MODEL_TIMEOUT_MS`, `MB_READ_TIMEOUT_MS`, `DECISION_THINKING`, `MB_NO_FALLBACK`, `MB_STT_MODEL` | Optional. Model choices and timeouts; `DECISION_THINKING=on` lets the model think before each read (slower) |
 
