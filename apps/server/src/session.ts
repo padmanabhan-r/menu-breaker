@@ -149,6 +149,8 @@ export class CallSession {
   /** The line asked for a number the user has not given: when, and whether 0 went in for it. */
   private numberAskedAt = 0;
   private zeroForNumber = false;
+  /** The line called a 0 it never offered "not a valid entry": no more unoffered 0s on this call. */
+  private zeroRefused = false;
   private lastActionAt = 0;
   private lastWordsAt = 0;
   /** A menu was heard since the last key or phrase: a quiet wait after it is the menu waiting for a key, not hold. */
@@ -317,7 +319,7 @@ export class CallSession {
       return;
     }
     // Asked for a number the user has not given: most lines take 0 as a request for a person.
-    if (this.numberAskedAt && now - this.numberAskedAt >= this.waits.number && !this.zeroForNumber && this.phase === "menus") {
+    if (this.numberAskedAt && now - this.numberAskedAt >= this.waits.number && !this.zeroForNumber && !this.zeroRefused && this.phase === "menus") {
       this.numberAskedAt = 0;
       this.zeroForNumber = true;
       void this.pressKey("0", "No number to give; 0 usually reaches a person");
@@ -465,6 +467,10 @@ export class CallSession {
       for (const h of pieces) this.heardSince.push(h.text);
       while (this.heardSince.join(" ").length > HEARD_SINCE_CHARS && this.heardSince.length > 1) this.heardSince.shift();
       if (MISSED.test(newText) && !ASKS_NUMBER.test(newText)) this.lineMissed = true;
+      if (this.lastKey?.keys === "0" && /\b(not a valid|invalid)\b/i.test(newText) && !this.lastMenu.some((o) => o.keys === "0")) {
+        this.zeroRefused = true;
+        this.log("the line refused 0: no more 0s it did not offer");
+      }
       if (BOT_LINE.test(newText)) this.botLine = true;
       if (TRANSFER.test(newText)) this.botLine = false;
     }
@@ -504,7 +510,7 @@ export class CallSession {
     // A key the line did not offer: ask once more, at once, with the keys it did.
     if (reading.kind === "menu" && reading.press && !before) {
       const offered = carriesOn ? addOptions(this.lastMenu, reading.options) : reading.options;
-      const isOffered = (k: string) => offered.some((o) => o.keys === k) || (note === WAITING_FOR_KEY && k === "0");
+      const isOffered = (k: string) => offered.some((o) => o.keys === k) || (note === WAITING_FOR_KEY && k === "0" && !this.zeroRefused);
       if (!isOffered(reading.press)) {
         const notOffered = `Key ${reading.press} is not offered. Offered: ${offered.map((o) => `${o.keys} ${o.label}`).join("; ") || "none"}.`;
         this.log(notOffered);
@@ -514,6 +520,8 @@ export class CallSession {
       }
     }
     reading = this.judge(reading, newText || text, repeat);
+    // The tail of a menu said before our key went in ("...press zero") is never the hold queue or a person.
+    if (before && (reading.kind === "hold" || reading.kind === "person")) reading = { kind: "other", why: "The end of the menu the key answered" };
 
     this.log(`heard (${reading.kind}${reading.kind === "menu" ? ` press ${reading.press}` : reading.kind === "voice" ? ` say "${reading.say}"` : ""}${capped ? ", cut off" : ""}${before ? ", said before our key" : ""}${note ? ", read again" : ""}): ${text.slice(0, 160)}`);
     if (pieces.length) this.emit({ type: "line_said", speaker: reading.kind === "person" ? "person" : "line", text: newText });

@@ -344,6 +344,39 @@ describe("people, bots and hold", () => {
     await c.session.act({ kind: "hang_up" });
   });
 
+  it("never takes the tail of a menu said before its key for the hold queue", async () => {
+    // Chase, 19 Dec: "...to speak to a customer service specialist, press th-" / "Zero", read as hold after 0 went in.
+    const c = await call((user) => (user.includes('"Zero"') ? { kind: "hold", announcement: null } : menu([["0", "Customer service specialist"]], "0")));
+    const began = Date.now() - 1000;
+    c.heard("To speak to a customer service specialist, press zero.");
+    await c.until(() => c.pressed.length === 1);
+    c.heard("Zero", { startedAt: began });
+    await c.until(() => c.reads.length === 2);
+    await c.pause(20);
+    expect(has(c.events, "on_hold")).toBe(false);
+    await c.session.act({ kind: "hang_up" });
+  });
+
+  it("stops keying 0 once the line calls it not a valid entry", async () => {
+    // Chase, 19 Dec: 0 keyed twice into a Social Security number prompt, "not a valid entry" each time.
+    const c = await call((user) =>
+      user.includes("waiting for a key")
+        ? menu([["1", "Enter your card number"]], "0")
+        : user.includes("not a valid")
+          ? menu([["1", "Enter your card number"]], null)
+          : { kind: "question", question: "SSN", answerKind: "account_number", why: "" },
+    );
+    c.heard("For verification, please enter your nine-digit Social Security number, followed by the pound key.");
+    await c.until(() => c.pressed.length === 1);
+    expect(c.pressed).toEqual(["0"]);
+    c.state.quiet = 60_000;
+    c.heard("We're sorry, that is not a valid entry. Please enter your Social Security number. To enter your card number, press one.");
+    await c.until(() => c.reads.some((r) => r.includes("waiting for a key")));
+    await c.pause(100);
+    expect(c.pressed).toEqual(["0"]);
+    await c.session.act({ kind: "hang_up" });
+  });
+
   it("never goes round a loop of keys a third time", async () => {
     // Xfinity, 19 Dec: star then one, five times over, until no keys were left.
     const c = await call((user) =>
