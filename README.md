@@ -4,9 +4,7 @@
 
 # Menu Breaker
 
-<!-- Video button: add when the video is up.
-[![Watch the demo](https://img.shields.io/badge/Watch_the_demo-1_min-c8281c?style=for-the-badge&logo=youtube&logoColor=white)](VIDEO_URL)
--->
+[![Watch the demo](https://img.shields.io/badge/Watch_the_demo-2_min-c8281c?style=for-the-badge&logo=youtube&logoColor=white)](https://youtu.be/RAaYIYX-3VI)
 [![Try it live](https://img.shields.io/badge/Try_it_live-menu--breaker-ff5a1f?style=for-the-badge&logoColor=white)](https://menu-breaker-production.up.railway.app)
 [![Sample call](https://img.shields.io/badge/Sample_call-no_sign--in-ffc531?style=for-the-badge)](https://menu-breaker-production.up.railway.app/app?sample)
 [![Set up and run](https://img.shields.io/badge/Set_up_and_run-SETUP.md-fff3e1?style=for-the-badge)](SETUP.md)
