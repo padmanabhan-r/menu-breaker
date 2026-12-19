@@ -20,14 +20,15 @@ import type { Line, LineHandlers } from "./types";
 import { Utterances } from "./audio";
 import { untilQuiet, type PressOptions } from "./keys";
 import { openTranscriber, type Transcriber } from "./stt";
-import { DISCLOSURE } from "../session";
+import { DISCLOSURE, ENDING_NOTICE } from "../session";
 import { speech, speechName } from "../voice";
 
 const { VoiceResponse } = twilio.twiml;
 const VOICE = "Polly.Joanna-Neural" as const;
 /** The longest a real call may run, enforced by Twilio itself. */
 export const CALL_LIMIT_S = 45 * 60;
-const RING_USER_S = 45;
+/** How long the user is rung once a person answers: the person is waiting, so this is kept short. */
+const RING_USER_S = 30;
 
 export interface TwilioConfig {
   accountSid: string;
@@ -101,6 +102,8 @@ export class TwilioLine implements Line {
     readonly joinBy: JoinBy = "phone",
     /** Twilio ends the call itself at this length. */
     private readonly limitS = CALL_LIMIT_S,
+    /** Test runs: when a person answers, say who is calling, apologise and hang up instead of ringing the user. */
+    readonly endOnPerson = process.env.MB_NO_RING === "1",
   ) {
     this.client = twilio(c.accountSid, c.authToken);
   }
@@ -232,13 +235,15 @@ export class TwilioLine implements Line {
     this.stt?.close();
     const r = new VoiceResponse();
     r.stop().stream({ name: "listen" });
-    await this.speak(r, DISCLOSURE);
-    // Test runs never ring the user: the call ends after the greeting instead.
-    if (process.env.MB_NO_RING === "1") {
+    // Test runs never ring the user: the person hears who called and an apology, and the call ends at once.
+    if (this.endOnPerson) {
+      this.weHungUp = true;
+      await this.speak(r, ENDING_NOTICE);
       r.hangup();
       await this.update(r.toString());
       return;
     }
+    await this.speak(r, DISCLOSURE);
     const dial = r.dial({ timeout: RING_USER_S, callerId: this.c.from, action: this.url("dial-done"), method: "POST" });
     if (this.joinBy === "browser") {
       // The page answers with a tap; Twilio says when it has, and that is the moment the user is on the call.

@@ -18,7 +18,7 @@ import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { modelConfig } from "@mb/model";
 import type { AudioTrack, PageAction, PageControl } from "@mb/protocol";
 import { dialable as dialRule } from "./line/dial-rules";
-import { CallSession, DISCLOSURE } from "./session";
+import { CallSession, DISCLOSURE, ENDING_NOTICE } from "./session";
 import { findCompany, lookupAvailable } from "./lookup";
 import { SimulatedLine } from "./line/simulated";
 import { speech, speechWav, voiceAvailable } from "./voice";
@@ -156,6 +156,8 @@ interface StartBody {
   company?: { id?: unknown; name?: unknown; number?: unknown };
   /** How to join once a person answers: "browser" (any visitor) or "phone" (the owner's own phone). */
   join?: unknown;
+  /** The owner's test runs: "end_on_person" apologises to a person who answers and hangs up, ringing nobody. */
+  test?: unknown;
 }
 
 app.post<{ Body: StartBody }>("/api/calls", async (req, reply) => {
@@ -168,6 +170,7 @@ app.post<{ Body: StartBody }>("/api/calls", async (req, reply) => {
   let line: Line;
   let company = PRACTICE_COMPANY;
   let hint: string | undefined;
+  let endOnPerson = false;
   if (req.body?.line === "practice") {
     if (!practiceAllowed(req.ip)) {
       return reply.code(429).send({ error: "That's a lot of practice calls from here. Try again in an hour, or watch the sample." });
@@ -196,7 +199,8 @@ app.post<{ Body: StartBody }>("/api/calls", async (req, reply) => {
     }
     company = { name, number, hours: "" };
     hint = listed?.hint;
-    line = new TwilioLine(id, number, name, phone, log, joinBy, owner ? undefined : PUBLIC_LIMIT_S);
+    endOnPerson = process.env.MB_NO_RING === "1" || (owner && req.body.test === "end_on_person");
+    line = new TwilioLine(id, number, name, phone, log, joinBy, owner ? undefined : PUBLIC_LIMIT_S, endOnPerson);
     joinBys.set(id, joinBy);
   } else {
     return reply.code(400).send({ error: "Choose the practice line or a real company." });
@@ -210,6 +214,7 @@ app.post<{ Body: StartBody }>("/api/calls", async (req, reply) => {
     line,
     model,
     log,
+    endOnPerson,
   });
   calls.set(id, session);
   lines.set(id, line);
@@ -380,6 +385,7 @@ await app.listen({ port: PORT, host: process.env.MB_HOST ?? "127.0.0.1" });
 app.log.info(`model: ${model.provider} ${model.screenModel}`);
 // The line said to every person who answers is made once at start, so it plays with no wait.
 void speech(DISCLOSURE, "assistant");
+void speech(ENDING_NOTICE, "assistant");
 if (phone) {
   app.log.info(`real calls: on, through ${phone.publicUrl}`);
   if (!process.env.MB_LIVE_KEY) app.log.info(`real calls key for this run: open the page with ?key=${LIVE_KEY}`);

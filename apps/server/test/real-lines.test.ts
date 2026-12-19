@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import type { ModelConfig } from "@mb/model";
 import type { CallEvent } from "@mb/protocol";
 import { MENU_EXAMPLE } from "@mb/ui";
-import { BOT_ANSWER, CallSession } from "../src/session";
+import { BOT_ANSWER, CallSession, DISCLOSURE, ENDING_NOTICE } from "../src/session";
 import type { Line, LineHandlers } from "../src/line/types";
 
 type Req = { stream?: boolean; messages: { role: string; content: string }[] };
@@ -65,10 +65,10 @@ const FAST = { keyQuiet: 50, number: 80, music: 150, sound: 3000, speakGap: 0, s
 const COMPANY = { name: "Air India", number: "+18886341407" };
 const GOAL = "My checked bag did not arrive on my flight from Delhi to Newark";
 
-async function call(read: (user: string, n: number) => Reply | Promise<Reply>, waits = FAST) {
+async function call(read: (user: string, n: number) => Reply | Promise<Reply>, waits = FAST, extra: { endOnPerson?: boolean } = {}) {
   const m = scripted(read);
   const l = handLine();
-  const session = new CallSession({ id: "r", company: COMPANY, goal: GOAL, line: l.line, model: m.model, waits });
+  const session = new CallSession({ id: "r", company: COMPANY, goal: GOAL, line: l.line, model: m.model, waits, ...extra });
   const events: CallEvent[] = [];
   session.subscribe((msg) => msg.kind === "event" && events.push(msg.event));
   await session.start();
@@ -210,6 +210,15 @@ describe("people, bots and hold", () => {
     const c = await call(() => ({ kind: "other", why: "" }));
     c.heard("My name is Nidhi. How may I assist you?");
     await c.until(() => has(c.events, "person_detected"));
+  });
+
+  it("on a test run, tells the person who called and that the call is ending, and never asks the user to join", async () => {
+    const c = await call(() => ({ kind: "other", why: "" }), FAST, { endOnPerson: true });
+    c.heard("My name is Nidhi. How may I assist you?");
+    await c.until(() => has(c.events, "person_detected"));
+    const said = c.events.filter((e) => e.type === "line_said" && e.speaker === "assistant").map((e) => (e.type === "line_said" ? e.text : ""));
+    expect(said).toEqual([ENDING_NOTICE]);
+    expect(c.events.some((e) => e.type === "line_said" && e.text === DISCLOSURE)).toBe(false);
   });
 
   it("never takes the line's virtual assistant for a person, even when it gives a name", async () => {

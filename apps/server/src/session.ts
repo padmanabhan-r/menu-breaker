@@ -17,6 +17,8 @@ import { untilQuiet } from "./line/keys";
 
 /** Said to the person who answers, never over a recording: an automated voice system would take it as the caller's answer. */
 export const DISCLOSURE = "Hi, thanks for waiting. I'm an automated assistant calling for a customer. One moment please, I'm connecting them now.";
+/** Said instead on test runs, which never ring the user: who is calling, an apology, and the call ends. */
+export const ENDING_NOTICE = "Hi, I'm an automated assistant calling for a customer. I'm sorry, I have to end this call now. Goodbye.";
 /** The answer when a line asks whether it is talking to a bot. */
 export const BOT_ANSWER = "I'm an automated assistant calling for a customer.";
 /** Outside a hold queue, a person is only believed from a whole sentence of at least this many words. */
@@ -81,6 +83,8 @@ export interface SessionOptions {
   model: ModelConfig;
   log?: (msg: string) => void;
   waits?: Partial<typeof WAITS>;
+  /** Test runs: a person who answers hears ENDING_NOTICE and the call ends, nobody is rung. */
+  endOnPerson?: boolean;
 }
 
 const norm = (t: string) => t.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
@@ -505,9 +509,9 @@ export class CallSession {
         this.stopTicker();
         this.joinedAt = this.joinedAt || Date.now();
         // The line says DISCLOSURE as it rings the user in, before anything else happens on the call.
-        this.emit({ type: "line_said", speaker: "assistant", text: DISCLOSURE });
+        this.emit({ type: "line_said", speaker: "assistant", text: this.o.endOnPerson ? ENDING_NOTICE : DISCLOSURE });
         this.emit({ type: "person_detected" });
-        void this.screen("person", "A person answered. The user should join now.");
+        if (!this.o.endOnPerson) void this.screen("person", "A person answered. The user should join now.");
         void this.o.line.connectUser();
         break;
       }
