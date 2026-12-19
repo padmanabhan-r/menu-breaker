@@ -19,6 +19,8 @@ import { LANGUAGE_GAP_MS, untilQuiet } from "./line/keys";
 export const DISCLOSURE = "Hi, thanks for waiting. I'm an automated assistant calling for a customer. One moment please, I'm connecting them now.";
 /** Said instead on test runs, which never ring the user: who is calling, an apology, and the call ends. */
 export const ENDING_NOTICE = "Hi, I'm an automated assistant calling for a customer. I'm sorry, I have to end this call now. Goodbye.";
+/** Said once to a voice assistant that asks for the caller's own details the user has not given on the page. */
+export const ON_BEHALF = "I'm an automated assistant calling on behalf of a customer. They'll give their details when they join. Could you connect me to an agent, please?";
 /** The answer when a line asks whether it is talking to a bot. */
 export const BOT_ANSWER = "I'm an automated assistant calling for a customer.";
 /** Outside a hold queue, a person is only believed from a whole sentence of at least this many words. */
@@ -42,6 +44,8 @@ export const WAITS = {
   sound: 3000,
   /** Hold music plays nearly all the time: at least this share of the wait must be sound, not a quiet line's odd noise. */
   musicShare: 0.6,
+  /** A voice assistant asked for the caller's own details: the user has this long to answer on the page. */
+  identity: 4000,
   /** Speech waits for the line to be quiet this long, and goes anyway after the longest wait. */
   speakGap: 700,
   speakMax: 6000,
@@ -78,6 +82,32 @@ const BOT_QUESTION = /\b(am i|are you)\s+(talking|speaking) (to|with) (a |an )?(
 const SPOKEN_WAY_ROUND = /\bsay\s+["“']?(continue|skip|next|none|other|agent|representative|operator)["”']?(?=[\s.,!?]|$)/i;
 const ASKS_FOR_PERSON = /\b(agent|representative|a person|a human|someone|operator|customer (service|care))\b/i;
 /** Never said for the caller unless they typed it on the page. */
+/** A voice assistant asking for the caller's own details, and what the page calls each one. */
+const IDENTITY_FIELDS: [RegExp, string][] = [
+  [/\b(first and last name|full name|last name|first name|your name|the name on)\b/i, "name"],
+  [/\b(date of birth|birth ?date|birthday|when were you born)\b/i, "date of birth"],
+  [/\b(last (four|4)( digits)?|card number)\b/i, "card's last four digits"],
+  [/\b(confirmation (number|code)|record locator|reservation (number|code)|booking (number|reference|code)|ticket number)\b/i, "confirmation number"],
+  [/\b(account|membership|member|loyalty|mileage plan|rewards|frequent flyer)( plan)? (number|id)\b/i, "account number"],
+  [/\b(phone|telephone|mobile|cell) number\b/i, "phone number"],
+  [/\b(e-?mail)( address)?\b/i, "email"],
+  [/\b(home |mailing |billing |street )?address\b|\b(zip|postal) code\b/i, "address"],
+];
+/** Asking, not telling: "Could I get your name?", "Please say your date of birth". */
+const ASKING = /\?|\b(could|can|may) (i|you|we) (get|have|please|tell|give|confirm)|\b(please )?(say|tell me|give me|provide|confirm|spell|enter)\b|\bwhat(?:'s| is) (your|the)\b/i;
+/** A short answer that goes round a question for details: never a detail itself. */
+const WAY_ROUND_SAY = /^(i don'?t have (it|one|that|them)|i don'?t know( it)?|i'?m not sure|skip|agent|an agent|representative|a representative|operator|continue|none|no|no, thank you|more options|something else|yes)\.?$/i;
+/** The line's own offer of a way round a details question: "if you don't have it, say skip". */
+const IDENTITY_WAY_ROUND = /\b(?:say|saying|just say)\s+["“']?(i don'?t have (?:it|one|that|them)|i don'?t know|skip|agent|representative|operator|continue|none|more options|something else)\b/i;
+const IDENTITY_WAY_ROUND_BARE = /\b(i don'?t have (?:it|one|that|them)|skip)\b/i;
+
+/** The detail a voice assistant is asking the caller for, if it is asking for one. */
+export function identityField(text: string): string | null {
+  if (!ASKING.test(text)) return null;
+  for (const [re, field] of IDENTITY_FIELDS) if (re.test(text)) return field;
+  return null;
+}
+
 const PRIVATE_WORDS = /\b(card|date of birth|birthday|pin|password|cvv|security code|social security|expir\w*|payment details)\b/i;
 
 const WAITING_FOR_KEY =
@@ -151,6 +181,11 @@ export class CallSession {
   private zeroForNumber = false;
   /** The line called a 0 it never offered "not a valid entry": no more unoffered 0s on this call. */
   private zeroRefused = false;
+  /** A voice assistant asked for the caller's own details: when, and which detail. */
+  private identityAskedAt = 0;
+  private identityField = "";
+  /** The wait for the user ran out once: the assistant said ON_BEHALF, or tried to and was over the agent-ask limit. */
+  private onBehalfTried = false;
   private lastActionAt = 0;
   private lastWordsAt = 0;
   /** A menu was heard since the last key or phrase: a quiet wait after it is the menu waiting for a key, not hold. */
@@ -318,6 +353,13 @@ export class CallSession {
       this.pump();
       return;
     }
+    // A voice assistant asked for the caller's details and the user has not answered: say who is calling, ask for an agent.
+    if (this.identityAskedAt && now - this.identityAskedAt >= this.waits.identity) {
+      this.identityAskedAt = 0;
+      this.onBehalfTried = true;
+      void this.speak(ON_BEHALF, `no ${this.identityField} given on the page`);
+      return;
+    }
     // Asked for a number the user has not given: most lines take 0 as a request for a person.
     if (this.numberAskedAt && now - this.numberAskedAt >= this.waits.number && !this.zeroForNumber && !this.zeroRefused && this.phase === "menus") {
       this.numberAskedAt = 0;
@@ -362,6 +404,7 @@ export class CallSession {
     this.nudged = false;
     this.rereads = 0;
     this.numberAskedAt = 0;
+    this.identityAskedAt = 0;
   }
 
   /** A key the assistant chose, with its reason on the page. */
@@ -392,7 +435,7 @@ export class CallSession {
         ? "enough said"
         : text !== BOT_ANSWER && times >= (short ? SHORT_ANSWER_TIMES : 1)
           ? "already said"
-          : asksForPerson && (this.personAsks >= 2 || this.lastSaidAskedForPerson)
+          : asksForPerson && (this.personAsks >= 2 || (this.lastSaidAskedForPerson && text !== ON_BEHALF))
             ? "asked for a person enough"
             : digitsIn(text) >= 4 || PRIVATE_WORDS.test(text)
               ? "private details"
@@ -525,6 +568,8 @@ export class CallSession {
 
     this.log(`heard (${reading.kind}${reading.kind === "menu" ? ` press ${reading.press}` : reading.kind === "voice" ? ` say "${reading.say}"` : ""}${capped ? ", cut off" : ""}${before ? ", said before our key" : ""}${note ? ", read again" : ""}): ${text.slice(0, 160)}`);
     if (pieces.length) this.emit({ type: "line_said", speaker: reading.kind === "person" ? "person" : "line", text: newText });
+    // The line moved on from its details question.
+    if (reading.kind !== "question" && reading.kind !== "other") this.identityAskedAt = 0;
     switch (reading.kind) {
       case "menu": {
         if (reading.options.length) this.lastMenu = carriesOn ? addOptions(this.lastMenu, reading.options) : reading.options;
@@ -580,6 +625,27 @@ export class CallSession {
       }
       case "question": {
         this.lastQuestion = reading.question || text;
+        // A voice assistant asking for the caller's own details (name, date of birth, account number).
+        const field = this.botLine || this.said.length ? identityField(newText || text) : null;
+        if (field) {
+          if (this.onBehalfTried) {
+            // Asked again after the assistant said who is calling: the line's own way round if it offers one, else the user.
+            this.emit({ type: "question_asked", text: reading.question, kind: reading.answerKind, field });
+            const way = IDENTITY_WAY_ROUND.exec(newText || text)?.[1] ?? IDENTITY_WAY_ROUND_BARE.exec(newText || text)?.[1];
+            if (way) await this.speak(way[0]!.toUpperCase() + way.slice(1).toLowerCase(), `the line's way round its ${field} question`);
+            void this.screen("question", `The line asked again for the user's ${field}. Only the user can answer it.`);
+            break;
+          }
+          const answerBySec = Math.round(this.waits.identity / 1000);
+          this.identityField = field;
+          if (!this.identityAskedAt) this.identityAskedAt = Date.now();
+          this.emit({ type: "question_asked", text: reading.question, kind: reading.answerKind, field, answerBySec });
+          void this.screen(
+            "question",
+            `The line is asking for the user's ${field}. Draw an Answer box for it and make it urgent: if the user does not answer within ${answerBySec} seconds, the assistant will say it is calling for a customer and ask for an agent.`,
+          );
+          break;
+        }
         this.emit({ type: "question_asked", text: reading.question, kind: reading.answerKind });
         // A number the user may not have: if they do not answer on the page, 0 goes in after a short wait.
         if ((reading.answerKind === "account_number" || ASKS_NUMBER.test(text)) && !this.numberAskedAt) this.numberAskedAt = Date.now();
@@ -617,6 +683,14 @@ export class CallSession {
         return { kind: "other", why: "Not sure yet that a person answered" };
       }
       return reading;
+    }
+    // A voice assistant asking for the caller's details is never answered with a guess: only the user gives them.
+    if (reading.kind === "voice" && (this.botLine || this.said.length) && !WAY_ROUND_SAY.test(reading.say.trim())) {
+      const field = identityField(text);
+      // A phrase the line offered, or a fact the goal states, is a choice, not a guess.
+      if (field && !norm(this.o.goal).includes(norm(reading.say)) && !norm(text).includes(norm(reading.say))) {
+        return { kind: "question", question: reading.prompt || text, answerKind: "spoken_answer", why: `Only the user knows their ${field}` };
+      }
     }
     // Asked for a number the goal does not give, with a word that goes on without it: say the word.
     const wayRound = SPOKEN_WAY_ROUND.exec(text)?.[1];

@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import type { ModelConfig } from "@mb/model";
 import type { CallEvent } from "@mb/protocol";
 import { MENU_EXAMPLE } from "@mb/ui";
-import { BOT_ANSWER, CallSession, DISCLOSURE, ENDING_NOTICE } from "../src/session";
+import { BOT_ANSWER, CallSession, DISCLOSURE, ENDING_NOTICE, ON_BEHALF, identityField } from "../src/session";
 import type { Line, LineHandlers } from "../src/line/types";
 
 type Req = { stream?: boolean; messages: { role: string; content: string }[] };
@@ -510,6 +510,76 @@ describe("speaking to a voice assistant", () => {
     c.heard("Sorry, I didn't get that.", { startedAt: Date.now() });
     await c.pause(50);
     expect(c.reads).toHaveLength(0);
+    await c.session.act({ kind: "hang_up" });
+  });
+});
+
+describe("a voice assistant asking for the caller's details", () => {
+  // Alaska Airlines, 19 Dec: after the reason and a request for an agent, "Could I get your first and last name?" waited
+  // for the page, nobody answered, and the line gave up.
+  const WAITS = { ...FAST, identity: 80 };
+  const NAME = "Could I get your first and last name?";
+  const just = (user: string) => user.slice(user.lastIndexOf("The line just said:"));
+  const reader = (user: string) => {
+    const now = just(user);
+    if (now.includes("calling about")) return { kind: "voice", prompt: "", say: "My bag did not arrive", why: "" };
+    if (now.includes("help with baggage")) return { kind: "voice", prompt: "", say: "An agent, please", why: "" };
+    return { kind: "question", question: "first and last name", answerKind: "spoken_answer", why: "" };
+  };
+  const opening = async (c: Awaited<ReturnType<typeof call>>) => {
+    c.state.quiet = 60_000;
+    c.handlers().heard({ text: "Hi, I'm Alaska's virtual assistant. In a few words, tell me what you're calling about." });
+    await c.until(() => c.said.length === 1);
+    c.handlers().heard({ text: "I can help with baggage. What would you like to do?" });
+    await c.until(() => c.said.length === 2);
+  };
+
+  it("knows a request for the caller's details from other words", () => {
+    expect(identityField(NAME)).toBe("name");
+    expect(identityField("Please say your date of birth.")).toBe("date of birth");
+    expect(identityField("What's your Mileage Plan number?")).toBe("account number");
+    expect(identityField("Your estimated wait time is four minutes.")).toBeNull();
+  });
+
+  it("says who is calling and asks for an agent once, then takes the line's own way round", async () => {
+    const c = await call(reader, WAITS);
+    await opening(c);
+    c.handlers().heard({ text: NAME });
+    await c.until(() => c.said.length === 3);
+    expect(c.said[2]).toBe(ON_BEHALF);
+    const ask = c.events.find((e) => e.type === "question_asked");
+    expect(ask).toMatchObject({ field: "name", answerBySec: 0 });
+    // Asked again with no way round: nothing more is said, the user is left to answer.
+    c.handlers().heard({ text: NAME });
+    await c.until(() => c.reads.length === 4);
+    await c.pause(200);
+    expect(c.said).toHaveLength(3);
+    // Asked again, offering a way round: it is said, and the sentence for the customer never again.
+    c.handlers().heard({ text: "Sorry, I need your first and last name to continue. If you don't have it, say skip." });
+    await c.until(() => c.said.length === 4);
+    expect(c.said[3]).toBe("Skip");
+    expect(c.said.filter((t) => t === ON_BEHALF)).toHaveLength(1);
+    await c.session.act({ kind: "hang_up" });
+  });
+
+  it("says the user's answer from the page, and no sentence of its own, when they answer in time", async () => {
+    const c = await call(reader, { ...WAITS, identity: 300 });
+    await opening(c);
+    c.handlers().heard({ text: NAME });
+    await c.until(() => c.events.some((e) => e.type === "question_asked"));
+    await c.session.act({ kind: "say", text: "Jordan Lee" });
+    await c.pause(450);
+    expect(c.said.slice(2)).toEqual(["Jordan Lee"]);
+    await c.session.act({ kind: "hang_up" });
+  });
+
+  it("never answers a date of birth with one it made up", async () => {
+    const c = await call(() => ({ kind: "voice", prompt: "", say: "The third of March", why: "" }), WAITS);
+    c.state.quiet = 60_000;
+    c.handlers().heard({ text: "I'm Alaska's virtual assistant. To get started, please say your date of birth." });
+    await c.until(() => c.said.length === 1);
+    expect(c.said).toEqual([ON_BEHALF]);
+    expect(c.events.find((e) => e.type === "question_asked")).toMatchObject({ field: "date of birth" });
     await c.session.act({ kind: "hang_up" });
   });
 });

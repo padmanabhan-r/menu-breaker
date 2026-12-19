@@ -29,7 +29,11 @@ export type CallEventBody =
   | { type: "line_said"; text: string; speaker: "line" | "assistant" | "person" }
   | { type: "menu_heard"; prompt: string; options: MenuOption[] }
   | { type: "key_pressed"; keys: string; reason: string; by: "assistant" | "user" }
-  | { type: "question_asked"; text: string; kind: "account_number" | "spoken_answer" | "other" }
+  /**
+   * `field` and `answerBySec` mark a voice assistant asking for the caller's own details (name, date of birth, account
+   * number): the page asks the user to answer within that many seconds, or the assistant asks for an agent instead.
+   */
+  | { type: "question_asked"; text: string; kind: "account_number" | "spoken_answer" | "other"; field?: string; answerBySec?: number }
   | { type: "on_hold"; announcement?: string }
   | { type: "hold_update"; waitedSec: number; announcement?: string }
   | { type: "person_detected" }

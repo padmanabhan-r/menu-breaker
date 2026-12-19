@@ -1978,3 +1978,61 @@ select.field-input {
     padding: 0;
   }
 }
+
+/* A voice assistant asks for the user's own details: the top of the side column asks for them, with a countdown. */
+.details-ask {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: clamp(16px, 2.2vw, 22px);
+  border: 2px solid var(--mint);
+  border-radius: var(--radius-sheet);
+  background: var(--panel);
+  box-shadow: 0 0 0 4px rgba(255, 90, 31, 0.18);
+  animation: details-in 240ms var(--ease-out);
+}
+.details-ask-label {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.details-ask-title {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 20px;
+  font-weight: 800;
+  line-height: 1.2;
+  color: var(--ink);
+}
+.details-ask-clock {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  color: var(--mint);
+}
+.details-ask-note {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+@keyframes details-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .details-ask {
+    animation: none;
+  }
+}
+/* On a phone it comes before everything else on the page. */
+@media (max-width: 759px) {
+  .details-ask {
+    grid-area: ask;
+  }
+  .page.call .board:has(.details-ask) {
+    grid-template-areas: "ask" "map" "now" "log";
+  }
+}

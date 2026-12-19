@@ -172,6 +172,71 @@ function readCall(events: CallEvent[], now: number) {
   return { company, department, stage, elapsed, fallback, personAt, outcome, waited, path };
 }
 
+/**
+ * A voice assistant's question for the user's own details (name, date of birth, account number), while nothing has
+ * the line has not moved on: no key went in, no menu, hold or person since. The assistant's own words do not end it, so the
+ * user can still answer after it asks for an agent.
+ */
+function pendingDetails(events: CallEvent[]): Extract<CallEvent, { type: "question_asked" }> | null {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i]!;
+    if (e.type === "question_asked") return e.field ? e : null;
+    if (e.type !== "line_said" || e.speaker === "person") return null;
+  }
+  return null;
+}
+
+/** Codes are keyed or read out one character at a time; a name, a date or an address is said as typed. */
+const CODE_FIELDS = /number|digits/;
+
+/** The line is asking for something only you know: the top of the call's side column says so, with the box ready. */
+function DetailsAsk({ ask, now, onAnswer }: { ask: Extract<CallEvent, { type: "question_asked" }>; now: number; onAnswer: (a: PageAction) => void }) {
+  const [value, setValue] = useState("");
+  const input = useRef<HTMLInputElement>(null);
+  useEffect(() => input.current?.focus({ preventScroll: false }), [ask.seq]);
+  const left = ask.answerBySec ? Math.max(0, Math.ceil((ask.at + ask.answerBySec * 1000 - now) / 1000)) : 0;
+  const code = CODE_FIELDS.test(ask.field ?? "");
+  return (
+    <form
+      className="details-ask"
+      role="alert"
+      onSubmit={(e) => {
+        e.preventDefault();
+        const text = value.trim();
+        if (!text) return;
+        onAnswer({ kind: "say", text, private: code });
+        setValue("");
+      }}
+    >
+      <label className="details-ask-label">
+        <span className="details-ask-title">
+          The line is asking for your {ask.field}: answer now
+          {left > 0 ? <span className="details-ask-clock" aria-label={`${left} seconds left`}>{left}s</span> : null}
+        </span>
+        <span className="details-ask-note">
+          {left > 0
+            ? "If you don't answer, the assistant will say it's calling for you and ask for an agent."
+            : "The assistant is asking for an agent instead. You can still answer."}
+        </span>
+        <input
+          ref={input}
+          className="mb-answer-input"
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+          placeholder={`Your ${ask.field}`}
+          autoComplete="off"
+          spellCheck={false}
+          maxLength={80}
+          inputMode={code ? "numeric" : "text"}
+        />
+      </label>
+      <button type="submit" className="mb-button" data-variant="primary" disabled={!value.trim()}>
+        Say it on the call
+      </button>
+    </form>
+  );
+}
+
 function useNow(running: boolean): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -354,6 +419,8 @@ function CallView({
   if (current?.moment === "person" && last?.type === "line_said" && last.speaker === "person") lines = lines.slice(0, -1);
 
   const map = buildMap(state.events);
+  const details = pendingDetails(state.events);
+  const [answeredAsk, setAnsweredAsk] = useState(0);
   const onHold = call.stage === 2;
   // A person is waiting for you until you join; after that the panel stops shouting and just says you're on.
   const person = call.stage === 3 && !handedOver;
@@ -425,6 +492,16 @@ function CallView({
         </section>
 
         <div className="side-col">
+        {details && details.seq !== answeredAsk && !ended && !source.past ? (
+          <DetailsAsk
+            ask={details}
+            now={now}
+            onAnswer={(a) => {
+              setAnsweredAsk(details.seq);
+              source.act(a);
+            }}
+          />
+        ) : null}
         <section className="now" data-flood={person || undefined}>
           {current && !stale ? (
             <span className="drawn" data-live={current.streaming || undefined} title={
