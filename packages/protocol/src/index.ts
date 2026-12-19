@@ -6,6 +6,9 @@
  * messages from a recording, so the page cannot tell the two apart.
  */
 
+/** Said once to a voice assistant that asks for the caller's own details the user has not given on the page. */
+export const ON_BEHALF = "I'm an automated assistant calling on behalf of a customer. They'll give their details when they join. Could you connect me to an agent, please?";
+
 export interface Company {
   name: string;
   /** E.164, toll-free US or Canada. */

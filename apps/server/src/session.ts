@@ -3,7 +3,7 @@
  * Every message is kept, so a page that connects late (or reconnects) gets the whole call so far.
  */
 import type { ModelConfig } from "@mb/model";
-import type { CallEvent, CallEventBody, CallMoment, Company, FailDetail, MenuOption, PageAction, ServerMessage } from "@mb/protocol";
+import { ON_BEHALF, type CallEvent, type CallEventBody, type CallMoment, type Company, type FailDetail, type MenuOption, type PageAction, type ServerMessage } from "@mb/protocol";
 
 const FAIL_TEXT: Record<FailDetail, string> = {
   busy: "the company's line was busy",
@@ -19,8 +19,7 @@ import { LANGUAGE_GAP_MS, untilQuiet } from "./line/keys";
 export const DISCLOSURE = "Hi, thanks for waiting. I'm an automated assistant calling for a customer. One moment please, I'm connecting them now.";
 /** Said instead on test runs, which never ring the user: who is calling, an apology, and the call ends. */
 export const ENDING_NOTICE = "Hi, I'm an automated assistant calling for a customer. I'm sorry, I have to end this call now. Goodbye.";
-/** Said once to a voice assistant that asks for the caller's own details the user has not given on the page. */
-export const ON_BEHALF = "I'm an automated assistant calling on behalf of a customer. They'll give their details when they join. Could you connect me to an agent, please?";
+export { ON_BEHALF };
 /** The answer when a line asks whether it is talking to a bot. */
 export const BOT_ANSWER = "I'm an automated assistant calling for a customer.";
 /** Outside a hold queue, a person is only believed from a whole sentence of at least this many words. */
@@ -468,7 +467,7 @@ export class CallSession {
     this.botLine = false;
     this.holdStartedAt = Date.now();
     this.emit({ type: "on_hold", announcement });
-    void this.screen("hold", "Just placed on hold.");
+    void this.screen("hold", "Just placed on hold. Whatever the line asked before is over: ask the user for nothing.");
   }
 
   private async read(text: string, capped: boolean, note: string | undefined): Promise<Reading | null> {
@@ -642,7 +641,7 @@ export class CallSession {
           this.emit({ type: "question_asked", text: reading.question, kind: reading.answerKind, field, answerBySec });
           void this.screen(
             "question",
-            `The line is asking for the user's ${field}. Draw an Answer box for it and make it urgent: if the user does not answer within ${answerBySec} seconds, the assistant will say it is calling for a customer and ask for an agent.`,
+            `The line is asking for the user's ${field}. The page shows its own box and a ${answerBySec}-second countdown for it, outside this screen: draw no Answer box, and never mention a box or a countdown. Put the line's words in a Note and say that if the user does not give it, the assistant will say it is calling for a customer and ask for an agent.`,
           );
           break;
         }
@@ -763,8 +762,10 @@ export class CallSession {
       case "say": {
         const text = action.text.trim().slice(0, 200);
         if (!text) return;
-        // The user answered: the wait for a number they might not have is over.
+        // The user answered: the wait for a number they might not have, or for their details, is over, even while
+        // their words are still being made into speech.
         this.numberAskedAt = 0;
+        this.identityAskedAt = 0;
         const digits = text.replace(/[\s-]+/g, "");
         if (action.private && /^[0-9*#]{2,30}$/.test(digits)) {
           // A number is keyed in as tones, the way the line asked for it, with the # it asked to end on.

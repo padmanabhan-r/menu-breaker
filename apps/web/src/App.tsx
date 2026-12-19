@@ -190,11 +190,23 @@ function pendingDetails(events: CallEvent[]): Extract<CallEvent, { type: "questi
 const CODE_FIELDS = /number|digits/;
 
 /** The line is asking for something only you know: the top of the call's side column says so, with the box ready. */
-function DetailsAsk({ ask, now, onAnswer }: { ask: Extract<CallEvent, { type: "question_asked" }>; now: number; onAnswer: (a: PageAction) => void }) {
+function DetailsAsk({ ask, onAnswer }: { ask: Extract<CallEvent, { type: "question_asked" }>; onAnswer: (a: PageAction) => void }) {
   const [value, setValue] = useState("");
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => input.current?.focus({ preventScroll: false }), [ask.seq]);
-  const left = ask.answerBySec ? Math.max(0, Math.ceil((ask.at + ask.answerBySec * 1000 - now) / 1000)) : 0;
+  // Its own clock, a few times a second: the page's once-a-second one would start the count a second high and end late.
+  const by = ask.answerBySec ? ask.at + ask.answerBySec * 1000 : 0;
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!by) return;
+    const id = setInterval(() => {
+      const t = Date.now();
+      setNow(t);
+      if (t >= by) clearInterval(id);
+    }, 200);
+    return () => clearInterval(id);
+  }, [by]);
+  const left = by ? Math.min(ask.answerBySec!, Math.max(0, Math.ceil((by - now) / 1000))) : 0;
   const code = CODE_FIELDS.test(ask.field ?? "");
   return (
     <form
@@ -495,7 +507,6 @@ function CallView({
         {details && details.seq !== answeredAsk && !ended && !source.past ? (
           <DetailsAsk
             ask={details}
-            now={now}
             onAnswer={(a) => {
               setAnsweredAsk(details.seq);
               source.act(a);

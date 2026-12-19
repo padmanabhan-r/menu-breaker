@@ -20,7 +20,7 @@ import type { AudioTrack, PageAction, PageControl } from "@mb/protocol";
 import { dialable as dialRule } from "./line/dial-rules";
 import { CallSession, DISCLOSURE, ENDING_NOTICE } from "./session";
 import { findCompany, lookupAvailable } from "./lookup";
-import { SimulatedLine } from "./line/simulated";
+import { CEDAR_ASSISTANT, SimulatedLine } from "./line/simulated";
 import { speech, speechWav, voiceAvailable } from "./voice";
 import { COMPANIES, display, listedCompany } from "./companies";
 import { browserJoin, joinToken, TwilioLine, twilioConfig, twilioLines, type JoinBy } from "./line/twilio";
@@ -30,6 +30,8 @@ const PORT = Number(process.env.MB_PORT ?? process.env.PORT ?? 8787);
 /** Practice calls are free to try but spend model credit: each address may start a few an hour. */
 const PRACTICE_PER_HOUR = Number(process.env.MB_PRACTICE_PER_HOUR ?? 6);
 const practiceStarts = new Map<string, number[]>();
+/** For trying the page locally: MB_PRACTICE_SCENARIO=details puts a voice assistant that asks for your name on the practice line. */
+const PRACTICE_TREE = process.env.MB_PRACTICE_SCENARIO === "details" ? CEDAR_ASSISTANT : undefined;
 
 /** Company lookups are a paid search each, so visitors get a few an hour; the owner's key is not limited. */
 const LOOKUPS_PER_HOUR = Number(process.env.MB_LOOKUPS_PER_HOUR ?? 5);
@@ -175,7 +177,7 @@ app.post<{ Body: StartBody }>("/api/calls", async (req, reply) => {
     if (!practiceAllowed(req.ip)) {
       return reply.code(429).send({ error: "That's a lot of practice calls from here. Try again in an hour, or watch the sample." });
     }
-    line = new SimulatedLine(undefined, 1, voiceAvailable());
+    line = new SimulatedLine(PRACTICE_TREE, 1, voiceAvailable());
   } else if (req.body?.line === "phone") {
     if (!phone) return reply.code(503).send({ error: "Real calls are not set up on this server." });
     const owner = keyOk(req.headers["x-mb-key"]);

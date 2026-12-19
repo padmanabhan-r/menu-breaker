@@ -65,7 +65,7 @@ const FAST = { keyQuiet: 50, number: 80, music: 150, sound: 3000, speakGap: 0, s
 const COMPANY = { name: "Air India", number: "+18886341407" };
 const GOAL = "My checked bag did not arrive on my flight from Delhi to Newark";
 
-async function call(read: (user: string, n: number) => Reply | Promise<Reply>, waits = FAST, extra: { endOnPerson?: boolean } = {}) {
+async function call(read: (user: string, n: number) => Reply | Promise<Reply>, waits: Partial<typeof FAST & { identity: number }> = FAST, extra: { endOnPerson?: boolean } = {}) {
   const m = scripted(read);
   const l = handLine();
   const session = new CallSession({ id: "r", company: COMPANY, goal: GOAL, line: l.line, model: m.model, waits, ...extra });

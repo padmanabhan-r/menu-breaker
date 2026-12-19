@@ -2,7 +2,7 @@
  * The call as a map: where it started, every menu the line read, the key that was pressed at each, and where it
  * stands now. Built only from the call's events, so it is exact; the model never draws it.
  */
-import type { CallEvent, CallOutcome, FailDetail } from "@mb/protocol";
+import { ON_BEHALF, type CallEvent, type CallOutcome, type FailDetail } from "@mb/protocol";
 
 export type OptionState = "taken" | "skipped" | "open";
 
@@ -12,7 +12,7 @@ export type Step =
   | { kind: "menu"; options: { keys: string; label: string; state: OptionState }[] }
   /** A voice menu, answered in words. */
   | { kind: "voice"; said: string | null }
-  | { kind: "question"; text: string; answered: boolean }
+  | { kind: "question"; text: string; answered: boolean; agent?: boolean }
   | { kind: "hold" }
   | { kind: "person"; joined: boolean }
   | { kind: "end"; outcome: CallOutcome; detail: FailDetail | null };
@@ -72,7 +72,11 @@ export function buildMap(events: CallEvent[]): CallMap {
           l.said = e.text;
           trail.push(`“${e.text}”`);
         }
-        if (e.speaker === "assistant" && l?.kind === "question") l.answered = true;
+        // Asking for an agent instead of giving the caller's details is not an answer: the user can still give one.
+        if (e.speaker === "assistant" && l?.kind === "question") {
+          if (e.text === ON_BEHALF) l.agent = true;
+          else l.answered = true;
+        }
         break;
       }
       case "question_asked":

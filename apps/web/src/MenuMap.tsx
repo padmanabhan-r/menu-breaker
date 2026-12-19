@@ -266,7 +266,7 @@ export function MenuMap({ map, clock, live = true }: { map: CallMap; clock?: str
         return (
           <div className="map-row" key={i}>
             <div className="map-node map-question" data-node={i} data-answered={s.answered || undefined} {...current(i)}>
-              <span>{s.answered ? "Answered" : "They asked"}</span>
+              <span>{s.answered ? "Answered" : s.agent ? "Asked for an agent" : "They asked"}</span>
               <small>{s.text}</small>
             </div>
           </div>

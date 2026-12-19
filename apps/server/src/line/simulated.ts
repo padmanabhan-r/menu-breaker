@@ -63,6 +63,22 @@ export const CEDAR_MOBILE: Record<string, Node> = {
   person: { says: "Hi, thanks for waiting, this is Priya in billing. Who do I have the pleasure of speaking with?", person: true },
 };
 
+/**
+ * Cedar Mobile behind a voice assistant that asks for the caller's name: for trying the details question on the page.
+ * Only used when the server starts with MB_PRACTICE_SCENARIO=details; the practice line is CEDAR_MOBILE otherwise.
+ */
+export const CEDAR_ASSISTANT: Record<string, Node> = {
+  start: {
+    says: "Hi, I'm Cedar Mobile's virtual assistant. In a few words, tell me what you're calling about.",
+    answered: "name",
+  },
+  name: { says: "I can help with that. Could I get your first and last name?", answered: "thanks" },
+  thanks: { says: "Thank you. One moment while I transfer you to a billing specialist.", then: { after: 3000, to: "queue" } },
+  queue: CEDAR_MOBILE.queue!,
+  queue2: CEDAR_MOBILE.queue2!,
+  person: CEDAR_MOBILE.person!,
+};
+
 /** 100 ms of 8 kHz μ-law: what the line hands to a listener at a time. */
 const PIECE = 800;
 
@@ -238,7 +254,8 @@ export class SimulatedLine implements Line {
   }
 
   async say(text: string): Promise<void> {
-    const ms = await this.voice(text, "assistant");
+    // Unheard, the words still take as long to say as the call engine expects, so the line's answer comes after them.
+    const ms = this.voiced ? await this.voice(text, "assistant") : 800 + text.split(/\s+/).length * 400;
     const next = this.tree[this.node]?.answered;
     if (next) this.later(ms + 1200, () => this.go(next));
   }
