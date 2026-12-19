@@ -165,6 +165,7 @@ export class TwilioLine implements Line {
       this.c.elevenLabsKey,
       (text, info) => (this.endedOnce ? this.log(`heard after the line ended: ${text}`) : this.h?.heard({ text, ...info })),
       this.log,
+      () => this.h?.heardNothing?.(),
     );
     const stt = this.stt;
     let startedAt = 0;

@@ -148,6 +148,8 @@ export class CallSession {
   private lastWordsAt = 0;
   /** A menu was heard since the last key or phrase: a quiet wait after it is the menu waiting for a key, not hold. */
   private menuSinceAction = false;
+  /** Since the last action or words: stretches of sound the transcriber found no words in (music, not a long menu). */
+  private wordlessSound = 0;
   /** Since the last action or words: ticks counted, and how many of them had sound on the line. */
   private soundTicks = { all: 0, loud: 0 };
   private ticker: ReturnType<typeof setInterval> | null = null;
@@ -236,9 +238,13 @@ export class CallSession {
         }
         this.lastWordsAt = Date.now();
         this.soundTicks = { all: 0, loud: 0 };
+        this.wordlessSound = 0;
         this.awaiting = null;
         this.pending.push(h);
         this.pump();
+      },
+      heardNothing: () => {
+        if (this.listening) this.wordlessSound++;
       },
       userConnected: () => {
         if (this.phase === "ended") return;
@@ -309,6 +315,8 @@ export class CallSession {
       this.phase === "menus" &&
       this.lastActionAt &&
       !this.menuSinceAction &&
+      // A long menu is sound with no words until it ends; music is sound the transcriber found no words in.
+      this.wordlessSound > 0 &&
       now - Math.max(this.lastActionAt, this.lastWordsAt) >= this.waits.music &&
       this.quietMs() < this.waits.sound &&
       this.soundTicks.loud >= this.soundTicks.all * this.waits.musicShare
@@ -332,6 +340,7 @@ export class CallSession {
   private acted() {
     this.lastActionAt = Date.now();
     this.soundTicks = { all: 0, loud: 0 };
+    this.wordlessSound = 0;
     this.menuSinceAction = false;
     this.heardSince = [];
     this.awaiting = null;

@@ -20,7 +20,13 @@ export interface Transcriber {
   closeSoon(ms: number): void;
 }
 
-export function openTranscriber(apiKey: string, onText: (text: string, info: UtteranceInfo) => void, log: (m: string) => void): Transcriber {
+export function openTranscriber(
+  apiKey: string,
+  onText: (text: string, info: UtteranceInfo) => void,
+  log: (m: string) => void,
+  /** A committed stretch of sound had no words in it. */
+  onEmpty?: () => void,
+): Transcriber {
   const query = new URLSearchParams({
     model_id: process.env.MB_STT_MODEL ?? "scribe_v3_live",
     audio_format: "ulaw_8000",
@@ -40,6 +46,7 @@ export function openTranscriber(apiKey: string, onText: (text: string, info: Utt
     if (p) clearTimeout(p.timer);
     // A transcript that comes back after its wait ran out is still what the line said: pass it on, late.
     if (text) onText(text, p?.info ?? {});
+    else if (p) onEmpty?.();
   };
 
   const connect = () => {

@@ -248,7 +248,19 @@ describe("people, bots and hold", () => {
     c.heard("For any other queries, press six.");
     await c.until(() => c.pressed.length === 1);
     c.state.quiet = 0;
+    c.handlers().heardNothing?.();
     await c.until(() => has(c.events, "on_hold"));
+    await c.session.act({ kind: "hang_up" });
+  });
+
+  it("does not take a long menu, still being spoken after a key, for hold music", async () => {
+    // Verizon, 19 Dec: a menu ran 15 s as one stretch of speech, so its words came late; the sound alone looked like music.
+    const c = await call(() => menu([["6", "Any other queries"]], "6"));
+    c.heard("For any other queries, press six.");
+    await c.until(() => c.pressed.length === 1);
+    c.state.quiet = 0;
+    await c.pause(400);
+    expect(has(c.events, "on_hold")).toBe(false);
     await c.session.act({ kind: "hang_up" });
   });
 

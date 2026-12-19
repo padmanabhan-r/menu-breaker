@@ -13,6 +13,8 @@ export interface Heard {
 export interface LineHandlers {
   answered(): void;
   heard(h: Heard): void;
+  /** A stretch of sound came back from speech-to-text with no words: music or tones, not speech. */
+  heardNothing?(): void;
   /** The user's own phone (or browser) is now on the call. */
   userConnected(): void;
   ended(reason: "hung_up" | "company_hung_up" | "failed", detail?: FailDetail): void;
