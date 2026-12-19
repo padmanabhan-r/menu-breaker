@@ -44,7 +44,7 @@ export const WAITS = {
   /** Hold music plays nearly all the time: at least this share of the wait must be sound, not a quiet line's odd noise. */
   musicShare: 0.6,
   /** A voice assistant asked for the caller's own details: the user has this long to answer on the page. */
-  identity: 4000,
+  identity: 7000,
   /** Speech waits for the line to be quiet this long, and goes anyway after the longest wait. */
   speakGap: 700,
   speakMax: 6000,
