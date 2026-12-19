@@ -5,10 +5,10 @@
 - **Team:** @padmanabhan-r
 - **What it does:** Phones a company's customer-service line for you, works the phone menu, waits on hold, and rings you when a real person answers, with every screen of the call generated live in OpenUI Lang.
 - **Problem:** People lose hours to phone menus and hold queues they have to sit through themselves.
-- **Status:** deployed
+- **Status:** submitted
 - **Live app:** https://menu-breaker-production.up.railway.app
-- **Demo:** not recorded
-- **Repo:** private
+- **Demo:** https://youtu.be/RAaYIYX-3VI
+- **Repo:** https://github.com/padmanabhan-r/menu-breaker
 - **Stack:** TypeScript, React 19, Vite, Fastify 5 with WebSockets, pnpm workspace
 - **Hosting:** Railway, one Docker container serving the page and the call server
 - **Auth:** none (the owner's key unlocks any toll-free number; visitors may call listed companies and numbers the search found, with hourly and daily limits; the practice line and sample are open)
@@ -18,9 +18,9 @@
 - **OpenUI packages used:** `@openuidev/react-lang` 1.3.0 (`defineComponent`, `defineAction`, `createLibrary`, `Renderer`, `createParser`, `useTriggerAction`, `useIsStreaming`)
 - **Model (Nebius):** `deepseek-ai/DeepSeek-V4.1-Flash-1017`
 - **Monid tools used:** `cloro /google/search` through `POST /v1/run`, capped at $0.01 a run (measured $0.002)
-- **Credits spent:** under $0.20 of Nebius credit, estimated from the logged runs; about $0.02 of Monid credit (about 10 searches); a handful of short Twilio test calls
+- **Credits spent:** under $0.30 of Nebius credit, estimated from the logged runs; about $0.02 of Monid credit (about 10 searches); about $1.50 of Twilio across the real calls (21 calls and 56 minutes on the line on 19 Dec)
 - **Started:** 2026-12-17
-- **Last updated:** 2026-12-18T19:59+05:30
+- **Last updated:** 2026-12-19T18:05+05:30
 
 ## Evidence
 
@@ -28,7 +28,7 @@
 |---|---|---|
 | OpenUI Lang validity | 12/12 screens valid over two live practice calls; 6/6 after the end-screen change; every screen valid on a real call | have |
 | Time to first UI | First chunk 0.5–4.3 s per screen on Nebius, whole screen 1.7–5.3 s (live practice calls) | have |
-| Works on a real phone line | Real test call to an airline's toll-free line: said the reason aloud, was understood, passed the line's question to the page | have |
+| Works on a real phone line | 19 Dec: reached an agent on Air India's US line on two calls out of two, a person at Hyatt on the first call, a person at Comcast twice, and the hold queue at Southwest, Air Canada and Chase | have |
 | Monid tools and cost | Google search through Monid, $0.002 a search, 7–40 s; Delta and Comcast numbers found on their own sites | have |
 | Screenshots | Every stage of a practice call, the landing page, New call with a found number and the sample on a phone, in `assets/screens/` | have |
 | Live link | https://menu-breaker-production.up.railway.app | have |
@@ -203,6 +203,33 @@ bars stay inside their box, and the sample's screens are labelled as a sample.
 - **Measured:** Three practice calls on Nebius: 18 of 18 screens valid when parsed with OpenUI's `createParser`.
 - **Tests:** From a fresh clone of the repository: install, `pnpm typecheck`, `pnpm test` (28 passed), and `pnpm dev`
   with the guide's placeholder key showed the landing page, the sample call and the practice line offer.
+
+### 2026-12-19 - c852faa to c3655d2
+A day of real calls, one company line at a time: each call that went wrong got a fix, a deploy and another call.
+The line is now read in about a second with every word heard since the last key, every finished menu gets a key,
+and people, voice assistants and hold are told apart. A voice menu is answered with one of its own phrases, said
+word for word, and the assistant waits when a line stops in the middle of one.
+
+- **Failed:** Lines that ask for a number the caller does not have sent the assistant round in circles: pressing
+  "need a minute, press star" over and over, repeating 0 after "not a valid entry", or picking keypad self-service
+  such as activating a phone.
+- **Fixed:** Pause options are never pressed, a repeating pattern of keys stops and the line is read again for
+  another way through, 0 is never pressed after the line refuses it, and questions go to people or sales, never to
+  self-service.
+- **Failed:** A quiet line, or a long menu whose words had not arrived yet, was taken for hold music.
+- **Fixed:** Hold music needs sound through most of the wait and no words in it, and the tail of a menu is never
+  taken for hold or a person.
+- **Decision:** When a line asks for the caller's name or details, the question appears at the top of the page with
+  a 7 second countdown. If nobody answers, the assistant says it is calling on behalf of a customer and asks for an
+  agent, and the map shows "Asked for an agent". On Alaska Airlines' line that took the call straight to the agent
+  queue.
+- **Fixed:** The hold screen no longer carries a question the call has moved past, or its answer.
+- **Measured:** Air India's US line: an agent on both calls, about a minute and a half from the first screen.
+  Hyatt: a person 1 minute 10 seconds into its first call. Comcast: a person on two calls. Southwest, Air Canada and
+  Chase: the hold queue. 21 calls, 56 minutes on the line.
+- **Tests:** `pnpm test`: 90 passed, including the hold screen leaving an answered question out.
+- **Shipped:** The demo video is up and linked from the README, the repository is public, release v1.0.0 is out,
+  and the entry is submitted.
 
 ## Known limitations
 - Real calls dial US and Canadian toll-free numbers only.
