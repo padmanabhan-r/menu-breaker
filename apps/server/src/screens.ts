@@ -37,8 +37,46 @@ export function checkScreen(text: string): { valid: boolean; errors: unknown[] }
   return { valid: result.meta.errors.length === 0 && !!result.root, errors: result.meta.errors };
 }
 
-function describeCall(req: ScreenRequest): string {
-  const events = req.events.map(({ callId: _c, seq: _s, at: _a, ...e }) => e);
+/** After a question, these mean the call has moved past it. */
+const MOVED_ON = new Set<CallEvent["type"]>(["menu_heard", "key_pressed", "on_hold", "hold_update", "person_detected", "user_joined"]);
+
+/**
+ * The call as a screen is told it. A question the call has moved past (a key, the assistant's words, a menu, hold or a
+ * person came after it) is left out with the line's words that asked it and the answer given, so a later screen never
+ * brings it back; a hold screen is never told of a question at all. The ended screen hears the whole call.
+ */
+export function screenEvents(events: CallEvent[], moment: CallMoment): CallEvent[] {
+  if (moment === "ended") return events;
+  const drop = new Set<number>();
+  events.forEach((e, i) => {
+    if (e.type !== "question_asked") return;
+    const after = events.slice(i + 1);
+    const over = after.some((n) => MOVED_ON.has(n.type) || (n.type === "line_said" && n.speaker === "assistant"));
+    if (!over && moment !== "hold") return;
+    drop.add(i);
+    // The line's words that asked it, and any of its words that repeat the question.
+    for (let j = i - 1; j >= 0; j--) {
+      const p = events[j]!;
+      if (p.type === "line_said" && p.speaker !== "assistant") {
+        drop.add(j);
+        break;
+      }
+      if (p.type !== "line_said") break;
+    }
+    const asked = e.text.trim().toLowerCase();
+    events.forEach((p, j) => {
+      if (p.type === "line_said" && p.speaker !== "assistant" && asked.length >= 8 && p.text.toLowerCase().includes(asked)) drop.add(j);
+    });
+    // The answer: the assistant's next words, whether the user's or its own request for an agent.
+    const answer = after.findIndex((n) => n.type === "line_said" && n.speaker === "assistant");
+    const moved = after.findIndex((n) => MOVED_ON.has(n.type));
+    if (answer >= 0 && (moved < 0 || answer < moved)) drop.add(i + 1 + answer);
+  });
+  return events.filter((_, i) => !drop.has(i));
+}
+
+export function describeCall(req: ScreenRequest): string {
+  const events = screenEvents(req.events, req.moment).map(({ callId: _c, seq: _s, at: _a, ...e }) => e);
   return [
     `Company: ${req.companyName}`,
     `Why the user is calling: ${req.goal}`,

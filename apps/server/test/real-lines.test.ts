@@ -16,6 +16,8 @@ type Reply = object | Error;
 function scripted(read: (user: string, n: number) => Reply | Promise<Reply>) {
   const reads: string[] = [];
   const summaries: string[] = [];
+  /** What each screen was told about the call. */
+  const screens: string[] = [];
   const client = {
     chat: {
       completions: {
@@ -23,6 +25,7 @@ function scripted(read: (user: string, n: number) => Reply | Promise<Reply>) {
           const system = req.messages[0]?.content ?? "";
           const user = req.messages.at(-1)?.content ?? "";
           if (req.stream) {
+            screens.push(user);
             return (async function* () {
               for (const line of MENU_EXAMPLE.split("\n")) yield { choices: [{ delta: { content: line + "\n" } }] };
             })();
@@ -41,7 +44,7 @@ function scripted(read: (user: string, n: number) => Reply | Promise<Reply>) {
     },
   };
   const model = { client, screenModel: "m", decisionModel: "m", quick: {}, name: "nebius", provider: "nebius" } as unknown as ModelConfig;
-  return { model, reads, summaries };
+  return { model, reads, summaries, screens };
 }
 
 /** A line driven by hand. `quiet` is how long it has been quiet, in ms. */
@@ -570,6 +573,23 @@ describe("a voice assistant asking for the caller's details", () => {
     await c.session.act({ kind: "say", text: "Jordan Lee" });
     await c.pause(450);
     expect(c.said.slice(2)).toEqual(["Jordan Lee"]);
+    await c.session.act({ kind: "hang_up" });
+  });
+
+  it("never tells the hold screen of a details question the line moved past", async () => {
+    const c = await call((user) => (just(user).includes("team member") ? { kind: "hold", announcement: "" } : reader(user)), WAITS);
+    await opening(c);
+    c.handlers().heard({ text: NAME });
+    await c.until(() => c.said.length === 3);
+    expect(c.said[2]).toBe(ON_BEHALF);
+    c.handlers().heard({ text: "One moment while I connect you to a team member." });
+    await c.until(() => c.screens.some((s) => s.includes("Moment to draw: hold")));
+    const hold = c.screens.find((s) => s.includes("Moment to draw: hold"))!;
+    expect(hold).toContain("team member");
+    expect(hold).not.toMatch(/first and last name|question_asked|"field"/);
+    expect(hold).not.toContain(ON_BEHALF);
+    // The question's own screen still had it.
+    expect(c.screens.find((s) => s.includes("Moment to draw: question"))).toContain("first and last name");
     await c.session.act({ kind: "hang_up" });
   });
 

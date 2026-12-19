@@ -467,7 +467,7 @@ export class CallSession {
     this.botLine = false;
     this.holdStartedAt = Date.now();
     this.emit({ type: "on_hold", announcement });
-    void this.screen("hold", "Just placed on hold. Whatever the line asked before is over: ask the user for nothing.");
+    void this.screen("hold", "Just placed on hold. Draw only the hold: a headline about waiting in the queue. Nothing the line asked before is still open, so ask the user for nothing.");
   }
 
   private async read(text: string, capped: boolean, note: string | undefined): Promise<Reading | null> {
