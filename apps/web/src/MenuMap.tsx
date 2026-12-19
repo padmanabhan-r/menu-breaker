@@ -12,17 +12,29 @@ interface Wire {
   lit: boolean;
 }
 
-function center(el: Element, root: DOMRect, edge: "top" | "bottom") {
+interface End {
+  x: number;
+  y: number;
+  /** Where a wire leaving here may first turn: below the whole row of options, when it leaves an option. */
+  turn?: number;
+}
+
+function center(el: Element, root: DOMRect, edge: "top" | "bottom"): End {
   const r = el.getBoundingClientRect();
-  return { x: r.left - root.left + r.width / 2, y: (edge === "top" ? r.top : r.bottom) - root.top };
+  const end: End = { x: r.left - root.left + r.width / 2, y: (edge === "top" ? r.top : r.bottom) - root.top };
+  // An option on the upper of two staggered rows drops straight past the lower row before it turns.
+  const row = edge === "bottom" && el.matches("[data-opt]") ? el.closest(".map-options") : null;
+  if (row) end.turn = row.getBoundingClientRect().bottom - root.top;
+  return end;
 }
 
 /** An orthogonal wire with rounded corners, or a straight drop when the two ends line up. */
-function wirePath(a: { x: number; y: number }, b: { x: number; y: number }): string {
+function wirePath(a: End, b: End): string {
   const dx = b.x - a.x;
   if (Math.abs(dx) < 1.5) return `M ${a.x} ${a.y} V ${b.y}`;
-  const mid = a.y + Math.min(26, (b.y - a.y) / 2);
-  const r = Math.min(12, Math.abs(dx) / 2, (b.y - a.y) / 4);
+  const from = Math.max(a.y, a.turn ?? a.y);
+  const mid = from + Math.min(26, (b.y - from) / 2);
+  const r = Math.min(12, Math.abs(dx) / 2, (b.y - from) / 4);
   const s = Math.sign(dx);
   return [
     `M ${a.x} ${a.y}`,
@@ -41,6 +53,68 @@ const END_LABEL: Record<string, string> = {
   failed: "Call ended",
 };
 const FAIL_LABEL: Record<string, string> = { busy: "Line busy", no_answer: "No answer", not_placed: "Not placed" };
+
+/** Label sizes to try, largest first, all on the app's type scale. */
+const SIZES = [16, 15, 14, 13];
+const DENSE_SIZES = [15, 14, 13, 12];
+
+/**
+ * Fits one menu's option labels to their columns without ever breaking a word. A label fits when its longest word
+ * sits inside its box and it needs no more than three lines. If the labels do not fit at the size the page gives
+ * them, they step down the type scale; if they still do not, they take turns on two rows, so each can be twice as
+ * wide; past the smallest size a long label ends in an ellipsis, its full text in the tooltip. Says whether every
+ * word fits.
+ */
+function fitLevel(grid: HTMLElement): boolean {
+  const key = `${grid.clientWidth}|${grid.textContent}`;
+  if (grid.dataset.fitKey === key) return grid.dataset.fitOk === "1";
+  delete grid.dataset.fit;
+  delete grid.dataset.stagger;
+  grid.style.removeProperty("--fit-size");
+  const texts = [...grid.querySelectorAll<HTMLElement>(".map-label-text")];
+  const fits = (clampOk: boolean) =>
+    texts.every((t) => t.scrollWidth <= t.clientWidth + 1 && (clampOk || t.scrollHeight <= t.clientHeight + 1));
+  const tryAt = (sizes: number[], clampOk: boolean) =>
+    sizes.some((size) => {
+      grid.dataset.fit = "";
+      grid.style.setProperty("--fit-size", `${size}px`);
+      return fits(clampOk);
+    });
+  let ok = !texts.length || fits(false);
+  if (!ok) {
+    const base = parseFloat(getComputedStyle(texts[0]!).fontSize);
+    ok = tryAt(SIZES.filter((s) => s < base), false);
+    if (!ok) {
+      grid.dataset.stagger = "";
+      const dense = DENSE_SIZES.filter((s) => s <= base);
+      ok = tryAt(dense, false) || tryAt(dense, true);
+    }
+  }
+  grid.dataset.fitKey = key;
+  grid.dataset.fitOk = ok ? "1" : "0";
+  return ok;
+}
+
+/**
+ * Fits every menu on the map. Where a menu's words still do not fit (many options on a phone), the map grows wider
+ * than its panel, which then scrolls sideways, rather than cut a word.
+ */
+function fitLabels(root: HTMLElement) {
+  const room = root.parentElement?.clientWidth ?? 0;
+  if (root.dataset.room !== String(room)) {
+    root.dataset.room = String(room);
+    root.style.removeProperty("min-width");
+  }
+  const grids = [...root.querySelectorAll<HTMLElement>(".map-options")];
+  const fitAll = () => grids.map(fitLevel).every(Boolean);
+  for (let w = root.offsetWidth + 40; !fitAll() && w <= room * 3; w += 40) root.style.minWidth = `${w}px`;
+}
+
+/** A label's text, free to wrap after a slash ("Feedback/complaints") as well as at spaces and hyphens. */
+function labelText(label: string): ReactNode {
+  const parts = label.split("/");
+  return parts.map((p, i) => (i < parts.length - 1 ? [p, "/", <wbr key={i} />] : p));
+}
 
 function SpeechIcon() {
   return (
@@ -61,6 +135,7 @@ export function MenuMap({ map, clock, live = true }: { map: CallMap; clock?: str
     const el = root.current;
     if (!el) return;
     const measure = () => {
+      fitLabels(el);
       const box = el.getBoundingClientRect();
       const q = (sel: string) => el.querySelector(sel);
       const out: Wire[] = [];
@@ -97,6 +172,12 @@ export function MenuMap({ map, clock, live = true }: { map: CallMap; clock?: str
       // Once the call is over, the outcome is what to show: the whole of it, not the wire running towards it.
       const current = q("[data-current]") as HTMLElement | null;
       const end = live ? null : (q(".map-end") as HTMLElement | null);
+      // A map wider than its panel keeps the step the call is at across from the middle.
+      if (scroller && current && scroller.scrollWidth > scroller.clientWidth + 4) {
+        const r = current.getBoundingClientRect();
+        const left = r.left - scroller.getBoundingClientRect().left + scroller.scrollLeft + r.width / 2;
+        scroller.scrollLeft = Math.max(0, left - scroller.clientWidth / 2);
+      }
       if (scroller && (current || end) && scroller.scrollHeight > scroller.clientHeight + 4) {
         const top = current
           ? current.offsetTop - scroller.clientHeight / 2
@@ -163,7 +244,9 @@ export function MenuMap({ map, clock, live = true }: { map: CallMap; clock?: str
                   <span className="map-key" data-badge={`${i}:${k}`}>
                     {o.keys}
                   </span>
-                  <span className="map-label">{o.label}</span>
+                  <span className="map-label" title={o.label}>
+                    <span className="map-label-text">{labelText(o.label)}</span>
+                  </span>
                 </div>
               ))}
             </div>

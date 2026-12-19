@@ -602,11 +602,11 @@ function PlayIcon() {
   );
 }
 
-/** Two bars and an arrow: points left to fold the sidebar, right (turned) to open it. */
-function FoldIcon() {
+/** The sidebar's edge and an arrow: pointing in to fold the sidebar, out to open it. */
+function FoldIcon({ folded }: { folded: boolean }) {
   return (
-    <svg viewBox="0 0 24 24" aria-hidden className="nav-icon nav-icon-line fold-icon">
-      <path d="M4 4v16M14 7l-5 5 5 5M9 12h11" />
+    <svg viewBox="0 0 24 24" aria-hidden className="nav-icon nav-icon-line">
+      <path d={folded ? "M4 4v16M15 7l5 5-5 5M9 12h11" : "M4 4v16M14 7l-5 5 5 5M9 12h11"} />
     </svg>
   );
 }
@@ -648,21 +648,52 @@ function SampleCard({ folded = false }: { folded?: boolean }) {
   );
 }
 
+/** The sidebar's kept state under `key`, or `fallback` when it has never been folded or opened. */
+function sideFolded(key: string, fallback: boolean): boolean {
+  try {
+    const kept = localStorage.getItem(key);
+    return kept ? kept === "folded" : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
 function Shell({ route, children }: { route: Route; children: ReactNode }) {
   const wide = useMedia(WIDE);
   const live = useLiveCall();
   const { begin } = useCalls();
   const here = (names: Route["name"][]) => (names.includes(route.name) ? "page" : undefined);
-  const [folded, setFoldedState] = useState(() => localStorage.getItem("mb-side") === "folded");
+  // A call's map needs the room, so on a call the sidebar starts folded to a strip of icons; elsewhere it starts
+  // open. Either way, once it is folded or opened, that choice is kept in this browser.
+  const onCall = route.name === "call" || route.name === "past";
+  const [folds, setFolds] = useState(() => ({ call: sideFolded("mb-side-call", true), page: sideFolded("mb-side", false) }));
+  const folded = onCall ? folds.call : folds.page;
   const setFolded = (f: boolean) => {
-    setFoldedState(f);
-    localStorage.setItem("mb-side", f ? "folded" : "open");
+    setFolds((prev) => (onCall ? { ...prev, call: f } : { ...prev, page: f }));
+    try {
+      localStorage.setItem(onCall ? "mb-side-call" : "mb-side", f ? "folded" : "open");
+    } catch {
+      // Storage off: the choice holds until the page reloads.
+    }
   };
   if (wide) {
     return (
       <div className="shell" data-folded={folded || undefined}>
-        <aside className="sidebar">
-          <Brand />
+        <aside className="sidebar" id="sidebar">
+          <div className="side-head">
+            <Brand />
+            <button
+              type="button"
+              className="side-fold"
+              aria-controls="sidebar"
+              aria-expanded={!folded}
+              aria-label={folded ? "Open the sidebar" : "Fold the sidebar"}
+              title={folded ? "Open the sidebar" : "Fold the sidebar"}
+              onClick={() => setFolded(!folded)}
+            >
+              <FoldIcon folded={folded} />
+            </button>
+          </div>
           <nav aria-label="App">
             <ul className="side-nav">
               <li>
@@ -696,16 +727,6 @@ function Shell({ route, children }: { route: Route; children: ReactNode }) {
             </ul>
           </nav>
           <SampleCard folded={folded} />
-          <button
-            type="button"
-            className="side-fold"
-            aria-expanded={!folded}
-            title={folded ? "Open the sidebar" : "Fold the sidebar"}
-            onClick={() => setFolded(!folded)}
-          >
-            <FoldIcon />
-            <span className="side-text">Fold</span>
-          </button>
         </aside>
         <div className="shell-main">{children}</div>
       </div>

@@ -332,9 +332,10 @@ a {
 
 /* A menu's options, side by side, each with its key on the wire above it. */
 .map-options {
+  --gap: clamp(6px, 1.4vw, 14px);
   display: grid;
   grid-template-columns: repeat(var(--n), minmax(0, 1fr));
-  gap: clamp(6px, 1.4vw, 14px);
+  gap: var(--gap);
   align-items: start;
 }
 .map-option {
@@ -383,7 +384,56 @@ a {
   line-height: 1.2;
   text-align: center;
   text-wrap: balance;
-  overflow-wrap: anywhere;
+  /* Lines break between words only, never inside one. */
+  overflow-wrap: normal;
+  word-break: normal;
+  hyphens: manual;
+}
+.map-label-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  max-width: 100%;
+  overflow: hidden;
+}
+/* A menu whose labels didn't fit at the page's size: a step down the type scale (set by the map as it lays out). */
+.map-options[data-fit] .map-label {
+  font-size: var(--fit-size);
+}
+/* Still too many to fit: the labels take turns on two rows, each as wide as two columns, so no word is broken. The
+   wire to a lower label runs down the gap between the two labels above it. */
+.map-options[data-stagger] {
+  --gap: 10px;
+}
+.map-options[data-stagger] .map-label {
+  width: calc(200% + var(--gap));
+  height: calc(3.6em + 20px);
+  min-height: 0;
+  padding: 8px 6px;
+}
+.map-options[data-stagger] .map-option:nth-child(even) .map-label {
+  margin-top: calc(3.6em + 46px);
+}
+.map-options[data-stagger] .map-option:nth-child(even) .map-label::before {
+  top: calc(-3.6em - 48px);
+  height: calc(3.6em + 46px);
+}
+/* The end labels stay inside the map: they reach inwards only, and their wire still meets their key. */
+.map-options[data-stagger] .map-option:first-child .map-label {
+  align-self: flex-start;
+  width: calc(150% + var(--gap) / 2);
+}
+.map-options[data-stagger] .map-option:first-child .map-label::before {
+  left: calc((100% - var(--gap) / 2) / 3);
+}
+.map-options[data-stagger] .map-option:last-child .map-label {
+  align-self: flex-end;
+  width: calc(150% + var(--gap) / 2);
+}
+.map-options[data-stagger] .map-option:last-child .map-label::before {
+  left: auto;
+  right: calc((100% - var(--gap) / 2) / 3);
 }
 .map-label::before {
   content: "";
@@ -871,7 +921,7 @@ a {
 @media (min-width: 960px) {
   .shell {
     display: grid;
-    grid-template-columns: 248px minmax(0, 1fr);
+    grid-template-columns: 256px minmax(0, 1fr);
   }
 }
 .sidebar {
@@ -884,10 +934,6 @@ a {
   padding: 28px 16px 24px;
   border-right: 1.5px dashed var(--edge);
   background: rgba(20, 13, 10, 0.82);
-}
-.sidebar > .brand {
-  padding: 0 12px;
-  font-size: 22px;
 }
 .side-nav {
   margin: 0;
@@ -1854,27 +1900,42 @@ select.field-input {
 }
 
 /* ── The sidebar folds to a strip of icons ───────────────────────────────────────────────────────────── */
+/* Its toggle sits beside the wordmark, and under the mark once folded, so it is the first thing in the sidebar. */
 
-.side-fold {
-  margin-top: auto;
+.side-head {
   display: flex;
   align-items: center;
-  gap: 14px;
-  min-height: 44px;
-  padding: 0 14px;
-  border: 0;
-  border-radius: 14px;
+  justify-content: space-between;
+  gap: 8px;
+}
+.sidebar .side-head > .brand {
+  min-width: 0;
+  padding: 0 0 0 10px;
+  font-size: 21px;
+  white-space: nowrap;
+}
+.side-fold {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  border: 1.5px solid var(--edge);
+  border-radius: 12px;
   background: none;
-  color: var(--ink-3);
-  font: 700 15px/1 var(--font);
+  color: var(--ink-2);
   cursor: pointer;
+  transition: background-color 160ms var(--ease-out), color 160ms var(--ease-out), border-color 160ms var(--ease-out);
 }
 .side-fold:hover {
   background: var(--panel);
+  border-color: var(--ink-3);
   color: var(--ink);
 }
-.fold-icon {
-  transition: transform 220ms var(--ease-out);
+.side-fold:focus-visible {
+  outline: 2px solid var(--mint);
+  outline-offset: 2px;
 }
 .sample-mini {
   width: 100%;
@@ -1893,7 +1954,7 @@ select.field-input {
     transition: grid-template-columns 220ms var(--ease-out);
   }
   .shell[data-folded] {
-    grid-template-columns: 84px minmax(0, 1fr);
+    grid-template-columns: 76px minmax(0, 1fr);
   }
   .shell[data-folded] .sidebar {
     padding-left: 12px;
@@ -1904,16 +1965,16 @@ select.field-input {
   .shell[data-folded] .brand-name {
     display: none;
   }
-  .shell[data-folded] .sidebar > .brand {
+  .shell[data-folded] .side-head {
+    flex-direction: column;
+    gap: 18px;
+  }
+  .shell[data-folded] .sidebar .side-head > .brand {
     justify-content: center;
     padding: 0;
   }
-  .shell[data-folded] .side-link,
-  .shell[data-folded] .side-fold {
+  .shell[data-folded] .side-link {
     justify-content: center;
     padding: 0;
-  }
-  .shell[data-folded] .fold-icon {
-    transform: scaleX(-1);
   }
 }
