@@ -48,6 +48,7 @@ Menus:
 - "question" only when it asks for something only the caller knows, such as an account, ticket or confirmation number.
 Voice assistants:
 - "voice" when an automated or virtual assistant asks the caller to say, in words, what they are calling about, or asks something the goal answers. "say" is one short sentence, the way a person would say it to a phone system.
+- When the line lists what you can say ("You can say technical support, billing and payments, or more options"), "say" is exactly one of those phrases, word for word: the closest to the goal, else "more options", "something else" or an agent. Never answer a list of phrases with a sentence of your own.
 - A yes-or-no or pick-one question whose answer follows plainly from the goal is "voice", with "say" set to that answer (e.g. "Yes").
 - Explain the problem in a few words before asking for a person. Ask for an agent at most twice in a call, never twice in a row, and never repeat a sentence listed under "Said to the line so far".
 - On hold, an offer of a call back ("say yes for a call back or no to continue") gets "No": the caller stays in the queue.

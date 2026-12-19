@@ -354,13 +354,19 @@ describe("speaking to a voice assistant", () => {
 
   it("never repeats itself, asks for a person at most twice and never twice in a row, and never says private numbers", async () => {
     const script = ["Speak to an agent", "Speak to an agent", "My bag did not arrive", "My bag did not arrive", "Card 4417 2231", "A representative, please", "Agent"];
-    const c = await call((_user, n) => voice(script[n - 1] ?? "Agent"));
+    // A sentence refused as already said is asked about once more; the reader then has nothing new to say.
+    const c = await call((user) => {
+      if (user.includes("was already said")) return { kind: "other", why: "" };
+      const i = Number(/\((\d)\)"$/.exec(user)?.[1] ?? 9);
+      return voice(script[i] ?? "Agent");
+    });
+    const firstReads = () => c.reads.filter((r) => !r.includes("was already said")).length;
     // A quiet line: no hold music.
     c.state.quiet = 60_000;
     for (const [i] of script.entries()) {
       // No start time: these come well after the assistant stopped speaking.
       c.handlers().heard({ text: `What can I help you with? (${i})` });
-      await c.until(() => c.reads.length === i + 1);
+      await c.until(() => firstReads() === i + 1);
       await c.pause(10);
     }
     expect(c.said).toEqual(["Speak to an agent", "My bag did not arrive", "A representative, please"]);
@@ -391,6 +397,35 @@ describe("speaking to a voice assistant", () => {
     await c.session.act({ kind: "hang_up" });
   });
 
+  it("answers a list of phrases with one of them, never a sentence it already said", async () => {
+    // Xfinity, 19 Dec: "You can say, technical support, billing and payments, more options." got the goal sentence again, refused.
+    const goal = "I'm a new customer asking about plans";
+    const c = await call((user) =>
+      user.includes("was already said") ? { kind: "voice", prompt: "", say: "More options", why: "" } : { kind: "voice", prompt: "", say: goal, why: "" },
+    );
+    c.state.quiet = 60_000;
+    c.handlers().heard({ text: "If you already have service with us, I can look up your account." });
+    await c.until(() => c.said.length === 1);
+    c.handlers().heard({ text: 'In order to continue to an agent, I\'ll need to know why you\'re calling. You can say, "Technical support, billing and payments, more options."' });
+    await c.until(() => c.said.length === 2);
+    expect(c.said).toEqual([goal, "More options"]);
+    await c.session.act({ kind: "hang_up" });
+  });
+
+  it("waits for the rest when the line stops inside a quote", async () => {
+    // Xfinity, 19 Dec: 'You can also say, "I don't' was answered at once, before the words it offered.
+    const c = await call((user) => ({ kind: "voice", prompt: "", say: user.includes("have an account") ? "I don't have an account" : "I'm a new customer", why: "" }));
+    c.state.quiet = 0;
+    c.handlers().heard({ text: 'Which would you like to use, phone or address? You can also say, "I don\'t' });
+    await c.until(() => c.reads.length === 1);
+    await c.pause(30);
+    expect(c.said).toEqual([]);
+    c.handlers().heard({ text: 'have an account."' });
+    await c.until(() => c.said.length === 1);
+    expect(c.said).toEqual(["I don't have an account"]);
+    await c.session.act({ kind: "hang_up" });
+  });
+
   it("says it is an automated assistant when asked, and never reads words the line began while it spoke", async () => {
     const c = await call(() => ({ kind: "other", why: "" }));
     c.heard("Am I talking to a bot?");
@@ -404,6 +439,16 @@ describe("speaking to a voice assistant", () => {
 });
 
 describe("the end of the call", () => {
+  it("keeps the line's last words, transcribed after it hung up, for the end of the call", async () => {
+    // Verizon, 19 Dec: "Our office is currently closed" was only transcribed once the line had hung up.
+    const c = await call(() => ({ kind: "other", why: "" }));
+    c.handlers().heard({ text: "Thank you for calling Verizon. Our office is currently closed.", late: true });
+    c.handlers().ended("company_hung_up");
+    await c.until(() => c.summaries.length === 1);
+    expect(c.reads).toHaveLength(0);
+    expect(c.summaries[0]).toContain("Our office is currently closed");
+  });
+
   it("gives the summary the call's facts", async () => {
     const c = await call((user) => (user.includes("wait") ? { kind: "hold", announcement: "wait" } : { kind: "other", why: "" }));
     c.heard("Your estimated wait time is four minutes.");

@@ -232,6 +232,14 @@ export class CallSession {
       heard: (h) => {
         // Listening stops for good once the user is on the call.
         if (this.phase === "joined" || this.phase === "ended") return;
+        // The line's last words, transcribed after it hung up: kept for the end of the call, not read.
+        if (h.late) {
+          if (this.phase === "menus" || this.phase === "hold") {
+            this.lastLine = h.text;
+            this.emit({ type: "line_said", speaker: "line", text: h.text });
+          }
+          return;
+        }
         if (h.startedAt !== undefined && h.startedAt >= this.speakingFrom && h.startedAt < this.speakingUntil) {
           this.log(`not read (began while we were speaking): ${h.text.slice(0, 120)}`);
           return;
@@ -363,6 +371,9 @@ export class CallSession {
    * Says a sentence to a voice assistant, once the line is quiet. Never the same sentence twice, a person asked for at
    * most twice and never twice in a row, and never digits or private details the user did not type.
    */
+  /** Why the last sentence was not said, if it was not. */
+  private lastRefusal = "";
+
   private async speak(text: string, why = ""): Promise<boolean> {
     const times = this.said.filter((t) => norm(t) === norm(text)).length;
     // "Yes", "No, thank you", "Continue" answer questions that come round again (a callback offer on hold); a longer
@@ -379,6 +390,7 @@ export class CallSession {
             : digitsIn(text) >= 4 || PRIVATE_WORDS.test(text)
               ? "private details"
               : "";
+    this.lastRefusal = refuse;
     if (refuse) {
       this.log(`not said (${refuse}): ${text}`);
       return false;
@@ -513,11 +525,24 @@ export class CallSession {
       }
       case "voice": {
         if (!reading.say) break;
+        // `You can also say, "I don't` stops inside a quote: the line is still giving the words to say. Wait for them.
+        if (!before && pieces.length && (this.heardSince.join(" ").match(/["“”]/g) ?? []).length % 2 === 1 && this.rereads < 2) {
+          this.log("the line stopped inside a quote: waiting for the rest");
+          this.awaiting = "reread";
+          break;
+        }
         // A voice menu: no keys to list, the answer is spoken.
         this.emit({ type: "menu_heard", prompt: reading.prompt || text, options: [] });
-        if (await this.speak(reading.say, reading.why)) {
-          void this.screen("menu", `An automated assistant asked what the call is about; the assistant said "${reading.say}".`);
+        let said = await this.speak(reading.say, reading.why);
+        if (!said && this.lastRefusal === "already said" && this.listening) {
+          // The same sentence again would loop: ask once more for one of the phrases the line offers.
+          const again = await this.read(text, capped, `"${reading.say}" was already said and will not be said again. Answer with one of the phrases the line offers, word for word, or another short answer.`);
+          if (again?.kind === "voice" && again.say && this.listening) {
+            reading = again;
+            said = await this.speak(again.say, again.why);
+          }
         }
+        if (said) void this.screen("menu", `An automated assistant asked what the call is about; the assistant said "${reading.say}".`);
         break;
       }
       case "hold": {

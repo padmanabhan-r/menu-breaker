@@ -90,6 +90,8 @@ export class TwilioLine implements Line {
   private joined = false;
   private weHungUp = false;
   private endedOnce = false;
+  /** The call engine has been told the call ended: words after this are only logged. */
+  private toldEnded = false;
   private readonly listeners = new Set<(track: AudioTrack, ulawBase64: string) => void>();
   private readonly client: ReturnType<typeof twilio>;
 
@@ -163,7 +165,10 @@ export class TwilioLine implements Line {
     if (this.stt) return;
     this.stt = openTranscriber(
       this.c.elevenLabsKey,
-      (text, info) => (this.endedOnce ? this.log(`heard after the line ended: ${text}`) : this.h?.heard({ text, ...info })),
+      (text, info) => {
+        if (this.toldEnded) this.log(`heard after the line ended: ${text}`);
+        else this.h?.heard({ text, ...info, ...(this.endedOnce ? { late: true } : {}) });
+      },
       this.log,
       () => this.h?.heardNothing?.(),
     );
@@ -204,7 +209,7 @@ export class TwilioLine implements Line {
   }
 
   async pressKeys(keys: string, opts: PressOptions = {}): Promise<void> {
-    if (!/^[0-9*#]{1,12}$/.test(keys) || this.connecting) return;
+    if (!/^[0-9*#]{1,12}$/.test(keys) || this.connecting || this.endedOnce) return;
     if (!opts.now) {
       const quiet = await untilQuiet(
         () => this.quietMs(),
@@ -222,7 +227,7 @@ export class TwilioLine implements Line {
   }
 
   async say(text: string): Promise<void> {
-    if (this.connecting) return;
+    if (this.connecting || this.endedOnce) return;
     const r = new VoiceResponse();
     await this.speak(r, text.slice(0, 300));
     wait(r);
@@ -304,10 +309,16 @@ export class TwilioLine implements Line {
   private end(reason: "hung_up" | "company_hung_up" | "failed", detail?: FailDetail) {
     if (this.endedOnce) return;
     this.endedOnce = true;
-    // The last words before a hang-up are often still being transcribed: wait a moment for them, for the log.
+    // The last words before a hang-up are often still being transcribed ("our office is currently closed"): they are
+    // waited for, a few seconds at most, so the end of the call can say them.
     this.utterances?.flush();
-    this.stt?.closeSoon(3000);
-    this.h?.ended(reason, detail);
+    const tell = () => {
+      this.toldEnded = true;
+      this.stt?.close();
+      this.h?.ended(reason, detail);
+    };
+    if (this.stt) void this.stt.settled(3000).then(tell);
+    else tell();
     setTimeout(() => twilioLines.delete(this.callId), 60_000);
   }
 }

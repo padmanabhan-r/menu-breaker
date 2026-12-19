@@ -18,6 +18,8 @@ export interface Transcriber {
   close(): void;
   /** Closes once the transcripts still on their way are in, or after ms at most. */
   closeSoon(ms: number): void;
+  /** Resolves once the transcripts still on their way are in, or after ms at most. */
+  settled(ms: number): Promise<void>;
 }
 
 export function openTranscriber(
@@ -106,6 +108,13 @@ export function openTranscriber(
       queued.length = 0;
       socket?.close();
       socket = null;
+    },
+    settled(ms: number) {
+      const end = Date.now() + ms;
+      return new Promise<void>((resolve) => {
+        const check = () => (!pending.length || closed || Date.now() >= end ? resolve() : setTimeout(check, 50));
+        check();
+      });
     },
     closeSoon(ms: number) {
       if (closed) return;

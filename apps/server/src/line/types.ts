@@ -8,6 +8,8 @@ export interface Heard {
   capped?: boolean;
   /** When the line began saying these words (ms since the epoch), on lines that know. */
   startedAt?: number;
+  /** Said just before the line ended, transcribed after: kept for the end of the call, never acted on. */
+  late?: boolean;
 }
 
 export interface LineHandlers {
