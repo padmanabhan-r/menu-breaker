@@ -68,7 +68,10 @@ const DIGIT_WORDS: Record<string, string> = { zero: "0", one: "1", two: "2", thr
 /** An option for another language, or an optional extra that only ends or lengthens the call. */
 const OTHER_LANGUAGE = /espa[nñ]ol|spanish|oprima|appuyez|\bpara\b|fran[cç]ais|french|marque/i;
 /** "If you need a minute to look it up, press star": a pause that brings the same question back. */
-const PAUSE_OPTION = /\bneed (a |some |more )?(minute|moment|time)\b|\bwhen you'?re ready\b|\btime to find\b/i;
+const PAUSE_OPTION = /\bneed (a |some |more )?(minute|moment|time)\b|\bwhen you'?re ready\b|\btime to find\b|\bmore time\b/i;
+/** The key a pause offer names: "If you need more time, press star". */
+const PAUSE_KEY = /(?:need (?:a |some |more )?(?:minute|moment|time)|when you'?re ready|time to find|more time)[^.!?]{0,60}?\bpress (star|pound|hash|zero|one|two|three|four|five|six|seven|eight|nine|[0-9*#])\b/gi;
+const KEY_WORDS: Record<string, string> = { star: "*", pound: "#", hash: "#" };
 const OPTIONAL_EXTRA = /survey|call ?back|text message|receive a text|\bsms\b|send you a (text|link)/i;
 const BOT_QUESTION = /\b(am i|are you)\s+(talking|speaking) (to|with) (a |an )?(bot|robot|machine|computer|real person|human|automated)|\bare you (a |an )?(bot|robot|real person|human|machine|automated)\b/i;
 /** "To continue without a membership, please say continue": a way past a number that is spoken, not keyed. */
@@ -637,7 +640,7 @@ export class CallSession {
     const label = this.lastMenu.find((o) => o.keys === press)?.label ?? "";
     if (OTHER_LANGUAGE.test(label)) return none(`${press} is for another language.`);
     if (OPTIONAL_EXTRA.test(label)) return none(`${press} is an optional extra.`);
-    if (PAUSE_OPTION.test(label)) return none(`${press} only pauses; the same question comes back.`);
+    if (PAUSE_OPTION.test(label) || this.pauseKeys().has(press)) return none(`${press} only pauses; the same question comes back.`);
     // "Sorry, we did not receive any response. Please enter your ticket number" asks something new.
     if (asksNumber && this.lastKey?.keys === press) return none("The line now asks for a number; not the same key again.");
     if (this.lineMissed && this.lastKey?.keys === press) {
@@ -645,6 +648,16 @@ export class CallSession {
       return { keys: press, reason: "The line missed it; pressed again", retry: true };
     }
     return { keys: press, reason: why, retry: false };
+  }
+
+  /** Keys the line offered, since the last action, only to pause ("If you need more time, press star"). */
+  private pauseKeys(): Set<string> {
+    const keys = new Set<string>();
+    for (const m of this.heardSince.join(" ").matchAll(PAUSE_KEY)) {
+      const w = m[1]!.toLowerCase();
+      keys.add(KEY_WORDS[w] ?? DIGIT_WORDS[w] ?? w);
+    }
+    return keys;
   }
 
   /** Pressing this key would go round a loop: the same key three times, or two keys taking turns twice. */

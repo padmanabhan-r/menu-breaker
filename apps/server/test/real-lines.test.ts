@@ -334,6 +334,16 @@ describe("people, bots and hold", () => {
     await c.session.act({ kind: "hang_up" });
   });
 
+  it("knows a pause offer from the line's words, whatever the option is called", async () => {
+    // Chase, 19 Dec: "If you need more time, press star" was listed as "More time", pressed, and the line waited on music.
+    const c = await call(() => menu([["1", "Enter your card or account number"], ["*", "Other"]], "*"));
+    c.heard("Or to enter your card or account number, press one. If you need more time, press star.");
+    await c.until(() => c.reads.length >= 1);
+    await c.pause(30);
+    expect(c.pressed).toEqual([]);
+    await c.session.act({ kind: "hang_up" });
+  });
+
   it("never goes round a loop of keys a third time", async () => {
     // Xfinity, 19 Dec: star then one, five times over, until no keys were left.
     const c = await call((user) =>
