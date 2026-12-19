@@ -23,7 +23,7 @@ export const ENDING_NOTICE = "Hi, I'm an automated assistant calling for a custo
 export const BOT_ANSWER = "I'm an automated assistant calling for a customer.";
 /** Outside a hold queue, a person is only believed from a whole sentence of at least this many words. */
 const MIN_PERSON_WORDS = 5;
-const MAX_PRESSES = 12;
+const MAX_PRESSES = 20;
 /** A short answer may be given this many times in a call; a longer sentence once. */
 const SHORT_ANSWER_WORDS = 3;
 const SHORT_ANSWER_TIMES = 3;
@@ -517,7 +517,16 @@ export class CallSession {
         if (reading.options.length) this.lastMenu = carriesOn ? addOptions(this.lastMenu, reading.options) : reading.options;
         if (reading.options.length && !before) this.menuSinceAction = true;
         if (pieces.length) this.emit({ type: "menu_heard", prompt: reading.prompt || text, options: reading.options });
-        const choice = this.choose(reading.press, reading.why, before, ASKS_NUMBER.test(newText));
+        let choice = this.choose(reading.press, reading.why, before, ASKS_NUMBER.test(newText));
+        if (!choice.keys && reading.press && this.loops(reading.press) && !before) {
+          // "Press star if you need a minute" then "press one when you're ready": the same question comes back. Another way out.
+          this.log(`loop: ${this.pressed.slice(-4).join(", ")} then ${reading.press}`);
+          const again = await this.read(text, capped, `Pressing ${reading.press} again goes round the same loop (keys so far: ${this.pressed.join(", ")}). Choose a different way: an agent, "other", 0, or press null and let the line move on.`);
+          if (!this.listening) return;
+          if (again?.kind === "menu" && again.press && (this.lastMenu.some((o) => o.keys === again.press) || again.press === "0")) {
+            choice = this.choose(again.press, again.why, before);
+          }
+        }
         if (choice.keys) await this.pressKey(choice.keys, choice.reason, choice.retry);
         else if (!before && !this.nudged && this.phase === "menus") this.awaiting = "nudge";
         void this.screen("menu", choice.keys ? `The assistant pressed ${choice.keys}.` : choice.reason);
@@ -622,6 +631,7 @@ export class CallSession {
     if (this.pressed.length >= MAX_PRESSES) return none("Enough keys pressed; let the user choose.");
     if (before) return none("The line was finishing the menu the last key answered; no new key.");
     if (press.length >= 4) return none("A long number is the user's to give.");
+    if (this.loops(press)) return none(`Pressing ${press} again goes round the same loop.`);
     const label = this.lastMenu.find((o) => o.keys === press)?.label ?? "";
     if (OTHER_LANGUAGE.test(label)) return none(`${press} is for another language.`);
     if (OPTIONAL_EXTRA.test(label)) return none(`${press} is an optional extra.`);
@@ -632,6 +642,13 @@ export class CallSession {
       return { keys: press, reason: "The line missed it; pressed again", retry: true };
     }
     return { keys: press, reason: why, retry: false };
+  }
+
+  /** Pressing this key would go round a loop: the same key three times, or two keys taking turns twice. */
+  private loops(press: string): boolean {
+    const p = this.pressed;
+    const [a, b, c, d] = [p.at(-1), p.at(-2), p.at(-3), p.at(-4)];
+    return (a === press && b === press) || (b === press && d === press && a === c && a !== press);
   }
 
   async act(action: PageAction): Promise<void> {
