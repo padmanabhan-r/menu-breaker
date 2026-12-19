@@ -78,7 +78,8 @@ and you join from the browser.
 ## How it works
 
 1. **You say who and why.** Pick a company from the list, or type any company's name and press **Find its number**.
-   Monid searches the web, and the model keeps only a number the company's own site prints, with where it found it.
+   Monid searches the web, and the model keeps only a number a page really prints, the company's own help pages first.
+   When the number only turns up somewhere else, it says so, and shows where it found it.
    Then one line on what the call is about: "Charged twice, need a refund".
 
 <table>
@@ -177,7 +178,7 @@ Measured on real runs between 17 and 18 December 2026. Nothing here is scripted.
 | Finding a number | Delta Air Lines: 800-221-1212, found on delta.com, with three other lines, in about 15 s | Live lookup through Monid on the deployed app |
 | Lookup cost | $0.002 a search, kept for a week per company | Monid's own billing per run |
 | Cost of one practice call | About one US cent of model credit | Token counts of a whole simulated call |
-| Tests | 41 passing | `pnpm test` |
+| Tests | 69 passing | `pnpm test` |
 
 ## The tech, part by part
 
@@ -196,8 +197,9 @@ Measured on real runs between 17 and 18 December 2026. Nothing here is scripted.
 | Practice line | Our own simulated company, Cedar Mobile | A real menu and queue the assistant works live, no phone needed: [`apps/server/src/line/simulated.ts`](apps/server/src/line/simulated.ts) |
 | Hosting | Railway, one Docker container | Serves the page and the call server together: [`Dockerfile`](Dockerfile) |
 
-**Fallbacks and limits.** Model calls time out after 8 seconds. When an OpenRouter key is set, a stalled Nebius
-request is tried once more on the same model there. Real calls dial only US and Canadian toll-free numbers. Visitors
+**Fallbacks and limits.** Each read of the line runs with the model's thinking off, answers in about a second, and
+gives up after 5 seconds to try once more, on OpenRouter when a key is set. Other model calls time out after 8
+seconds. Nothing the line said is lost to a slow read: the next read covers every word since the last key. Real calls dial only US and Canadian toll-free numbers. Visitors
 can call a listed company or a number the search found, a couple of times an hour, while a typed number needs the
 owner's key. At most three calls run at once.
 
@@ -236,7 +238,7 @@ line. Real calls need the Twilio and ElevenLabs keys below.
 | `MB_TEST_NUMBERS` | Optional. Extra numbers real calls may dial, comma separated |
 | `MB_NO_RING` | Optional. `1` ends the call when a person answers, for test runs |
 | `MB_PORT`, `MB_HOST`, `MB_TRUST_PROXY`, `MB_LOG` | Optional. Server port, address, proxy headers and log level |
-| `SCREEN_MODEL`, `DECISION_MODEL`, `MB_MODEL_TIMEOUT_MS`, `MB_NO_FALLBACK`, `MB_STT_MODEL` | Optional. Model choices and timeout |
+| `SCREEN_MODEL`, `DECISION_MODEL`, `MB_MODEL_TIMEOUT_MS`, `MB_READ_TIMEOUT_MS`, `DECISION_THINKING`, `MB_NO_FALLBACK`, `MB_STT_MODEL` | Optional. Model choices and timeouts; `DECISION_THINKING=on` lets the model think before each read (slower) |
 
 ## Status and limits
 
