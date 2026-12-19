@@ -13,7 +13,7 @@ const FAIL_TEXT: Record<FailDetail, string> = {
 import { readLine, summarise, type Reading } from "./brain";
 import { generateScreen } from "./screens";
 import type { Heard, Line } from "./line/types";
-import { untilQuiet } from "./line/keys";
+import { LANGUAGE_GAP_MS, untilQuiet } from "./line/keys";
 
 /** Said to the person who answers, never over a recording: an automated voice system would take it as the caller's answer. */
 export const DISCLOSURE = "Hi, thanks for waiting. I'm an automated assistant calling for a customer. One moment please, I'm connecting them now.";
@@ -40,13 +40,15 @@ export const WAITS = {
   music: 20000,
   /** Sound this recent counts as the line making noise. */
   sound: 3000,
+  /** Hold music plays nearly all the time: at least this share of the wait must be sound, not a quiet line's odd noise. */
+  musicShare: 0.6,
   /** Speech waits for the line to be quiet this long, and goes anyway after the longest wait. */
   speakGap: 700,
   speakMax: 6000,
 };
 
 /** The line says it did not get the key, or did not take it. */
-const MISSED = /\b(did not|didn't|did n't) (receive|get|hear|catch|understand)\b|\binvalid\b|\bnot a valid\b|\btry again\b|\bno (response|input|selection)\b/i;
+const MISSED = /\b(did not|didn't|did n't) (receive|get|hear|catch|understand)\b|\binvalid\b|\bnot a valid\b|\btry again\b|\bno (response|input|selection)\b|\bplease (provide|make|enter) (a |your )?(response|selection|choice)\b/i;
 /** The line asks the caller to enter or say a number: a new question, even after "we did not receive any response". */
 const ASKS_NUMBER = /\b(enter|say|key in|type|provide|tell us)\b[^.?!]{0,40}\b(number|ticket|code|digits|pin|account|reference|confirmation)\b/i;
 /** The line calls itself a bot. */
@@ -144,6 +146,8 @@ export class CallSession {
   private zeroForNumber = false;
   private lastActionAt = 0;
   private lastWordsAt = 0;
+  /** Since the last action or words: ticks counted, and how many of them had sound on the line. */
+  private soundTicks = { all: 0, loud: 0 };
   private ticker: ReturnType<typeof setInterval> | null = null;
   private seq = 0;
   private screens = 0;
@@ -229,6 +233,7 @@ export class CallSession {
           return;
         }
         this.lastWordsAt = Date.now();
+        this.soundTicks = { all: 0, loud: 0 };
         this.awaiting = null;
         this.pending.push(h);
         this.pump();
@@ -272,7 +277,12 @@ export class CallSession {
 
   /** Every 100 ms: things that happen because nothing was said. */
   private tick(): void {
-    if (!this.listening || this.busy || this.pending.length) return;
+    if (!this.listening) return;
+    if (this.phase === "menus" && this.lastActionAt) {
+      this.soundTicks.all++;
+      if (this.quietMs() < 300) this.soundTicks.loud++;
+    }
+    if (this.busy || this.pending.length) return;
     const now = Date.now();
     // A menu that got no key, or a read that failed, and the line has gone quiet: it is waiting for a key.
     if (this.awaiting && this.quietMs() >= this.waits.keyQuiet) {
@@ -297,7 +307,8 @@ export class CallSession {
       this.phase === "menus" &&
       this.lastActionAt &&
       now - Math.max(this.lastActionAt, this.lastWordsAt) >= this.waits.music &&
-      this.quietMs() < this.waits.sound
+      this.quietMs() < this.waits.sound &&
+      this.soundTicks.loud >= this.soundTicks.all * this.waits.musicShare
     ) {
       this.log("music with no words: on hold");
       this.startHold(undefined);
@@ -305,8 +316,8 @@ export class CallSession {
   }
 
   /** Sends keys and remembers when they went in. */
-  private async press(keys: string, now = false): Promise<void> {
-    await this.o.line.pressKeys(keys, { now });
+  private async press(keys: string, now = false, gapMs?: number): Promise<void> {
+    await this.o.line.pressKeys(keys, { now, gapMs });
     this.lastKeyAt = Date.now();
     this.lineMissed = false;
     // Words begun before this key are caught by lastKeyAt; anything after it is new.
@@ -317,6 +328,7 @@ export class CallSession {
   /** A key or a phrase went in: what was heard so far has been answered. */
   private acted() {
     this.lastActionAt = Date.now();
+    this.soundTicks = { all: 0, loud: 0 };
     this.heardSince = [];
     this.awaiting = null;
     this.nudged = false;
@@ -325,9 +337,9 @@ export class CallSession {
   }
 
   /** A key the assistant chose, with its reason on the page. */
-  private async pressKey(keys: string, reason: string, retry = false): Promise<void> {
+  private async pressKey(keys: string, reason: string, retry = false, gapMs?: number): Promise<void> {
     // The key waits for the line to go quiet: many menus ignore keys pressed while they talk.
-    await this.press(keys);
+    await this.press(keys, false, gapMs);
     if (!this.listening) return;
     this.lastKey = { keys, retried: retry };
     this.pressed.push(keys);
@@ -441,7 +453,8 @@ export class CallSession {
         this.english = true;
         this.log(`heard (English, press ${DIGIT_WORDS[english] ?? english}): ${newText.slice(0, 160)}`);
         this.emit({ type: "line_said", speaker: "line", text: newText });
-        return this.pressKey(DIGIT_WORDS[english] ?? english, "Continue in English");
+        // "For English, press one. Pour le français, appuyez sur deux.": the key waits for the whole language menu.
+        return this.pressKey(DIGIT_WORDS[english] ?? english, "Continue in English", false, LANGUAGE_GAP_MS);
       }
       if (BOT_QUESTION.test(newText)) {
         this.emit({ type: "line_said", speaker: "line", text: newText });

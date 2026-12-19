@@ -208,6 +208,7 @@ export class TwilioLine implements Line {
       const quiet = await untilQuiet(
         () => this.quietMs(),
         () => this.connecting || this.endedOnce,
+        opts.gapMs,
       );
       if (this.connecting || this.endedOnce) return;
       // Typed numbers are never logged.

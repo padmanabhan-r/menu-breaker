@@ -219,7 +219,7 @@ export class SimulatedLine implements Line {
   }
 
   async pressKeys(keys: string, opts: PressOptions = {}): Promise<void> {
-    if (!opts.now) await untilQuiet(() => this.quietMs(), () => !this.open, KEY_GAP_MS * this.scale, KEY_MAX_WAIT_MS * this.scale);
+    if (!opts.now) await untilQuiet(() => this.quietMs(), () => !this.open, (opts.gapMs ?? KEY_GAP_MS) * this.scale, KEY_MAX_WAIT_MS * this.scale);
     if (!this.open) return;
     const talking = Date.now() < this.talkingUntil;
     this.tones.push({ keys, at: Date.now(), talking });

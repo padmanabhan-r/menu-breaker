@@ -252,6 +252,19 @@ describe("people, bots and hold", () => {
     await c.session.act({ kind: "hang_up" });
   });
 
+  it("does not take a quiet line with odd noises, waiting for a key, for hold music", async () => {
+    // Air Canada, 19 Dec: 20 s with no words after the language key, a little noise now and then: not the queue.
+    const c = await call(() => menu([["6", "Any other queries"]], "6"));
+    c.heard("For any other queries, press six.");
+    await c.until(() => c.pressed.length === 1);
+    c.state.quiet = 5000;
+    await c.pause(500);
+    c.state.quiet = 0;
+    await c.pause(150);
+    expect(has(c.events, "on_hold")).toBe(false);
+    await c.session.act({ kind: "hang_up" });
+  });
+
   it("never takes a hold recording for a person", async () => {
     const c = await call((user) => (user.includes("estimated wait") ? { kind: "hold", announcement: "wait" } : { kind: "person", why: "Sounds friendly" }));
     c.heard("Your estimated wait time is four minutes.");
@@ -259,6 +272,29 @@ describe("people, bots and hold", () => {
     c.heard("Your call is important to us. Please continue to hold.");
     await c.until(() => has(c.events, "hold_update"));
     expect(has(c.events, "person_detected")).toBe(false);
+    await c.session.act({ kind: "hang_up" });
+  });
+
+  it("waits for the whole language menu before pressing the English key", async () => {
+    // Air Canada, 19 Dec: "For English, press one." [pause] "Pour le français, appuyez sur deux.": a key in the pause was lost.
+    const c = await call(() => ({ kind: "other", why: "" }));
+    const gaps: (number | undefined)[] = [];
+    c.line.pressKeys = async (k, opts) => void (c.pressed.push(k), gaps.push(opts?.gapMs));
+    c.heard("Thank you for calling Air Canada. For English, press one.");
+    await c.until(() => c.pressed.length === 1);
+    expect(c.pressed).toEqual(["1"]);
+    expect(gaps[0]).toBeGreaterThanOrEqual(1500);
+    await c.session.act({ kind: "hang_up" });
+  });
+
+  it("knows 'please provide your response' means the key was missed", async () => {
+    const c = await call((user) => (user.includes("provide your response") ? menu([["1", "English"]], "1") : menu([["1", "English"]], "1")));
+    c.heard("For bookings, press one.");
+    await c.until(() => c.pressed.length === 1);
+    c.heard("Please provide your response. For bookings, press one.");
+    await c.until(() => c.pressed.length === 2);
+    const keys = c.events.filter((e) => e.type === "key_pressed");
+    expect(keys.at(-1)).toMatchObject({ keys: "1", reason: "The line missed it; pressed again" });
     await c.session.act({ kind: "hang_up" });
   });
 
