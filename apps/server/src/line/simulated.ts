@@ -142,7 +142,7 @@ export class SimulatedLine implements Line {
   }
 
   /** How long the company's side has been quiet, in ms. Hold music is never quiet. */
-  private quietMs(): number {
+  quietMs(): number {
     if (this.voiced && this.holding) return 0;
     return Math.max(0, Date.now() - this.talkingUntil);
   }

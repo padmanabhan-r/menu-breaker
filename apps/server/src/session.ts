@@ -13,14 +13,61 @@ const FAIL_TEXT: Record<FailDetail, string> = {
 import { readLine, summarise, type Reading } from "./brain";
 import { generateScreen } from "./screens";
 import type { Heard, Line } from "./line/types";
+import { untilQuiet } from "./line/keys";
 
 /** Said to the person who answers, never over a recording: an automated voice system would take it as the caller's answer. */
 export const DISCLOSURE = "Hi, thanks for waiting. I'm an automated assistant calling for a customer. One moment please, I'm connecting them now.";
+/** The answer when a line asks whether it is talking to a bot. */
+export const BOT_ANSWER = "I'm an automated assistant calling for a customer.";
 /** Outside a hold queue, a person is only believed from a whole sentence of at least this many words. */
 const MIN_PERSON_WORDS = 5;
 const MAX_PRESSES = 12;
+/** Words kept from what the line said since the last key or spoken phrase. */
+const HEARD_SINCE_CHARS = 1200;
+
+/** How long the call engine waits for things on the line, in ms. Tests shorten them. */
+export const WAITS = {
+  /** A menu that got no key, then this much quiet: the line is waiting for one. */
+  keyQuiet: 1500,
+  /** Asked for a number the user has not given on the page: 0 goes in after this. */
+  number: 5000,
+  /** No words this long after a key or a phrase, with sound still on the line: that is hold music. */
+  music: 20000,
+  /** Sound this recent counts as the line making noise. */
+  sound: 3000,
+  /** Speech waits for the line to be quiet this long, and goes anyway after the longest wait. */
+  speakGap: 700,
+  speakMax: 6000,
+};
+
 /** The line says it did not get the key, or did not take it. */
 const MISSED = /\b(did not|didn't|did n't) (receive|get|hear|catch|understand)\b|\binvalid\b|\bnot a valid\b|\btry again\b|\bno (response|input|selection)\b/i;
+/** The line asks the caller to enter or say a number: a new question, even after "we did not receive any response". */
+const ASKS_NUMBER = /\b(enter|say|key in|type|provide|tell us)\b[^.?!]{0,40}\b(number|ticket|code|digits|pin|account|reference|confirmation)\b/i;
+/** The line calls itself a bot. */
+const BOT_LINE = /\b(virtual|automated|digital|ai)\s+(assistant|agent)\b/i;
+/** The line moves the call towards people: after this, a name is a person's. */
+const TRANSFER = /\b(transferr?ing|connecting) (you|your call)\b|\b(transfer|connect) you to\b|\bnext available (agent|representative|associate|advisor|specialist|executive)\b|\b(estimated )?wait time\b/i;
+/** Recordings a hold queue plays over and over. */
+const RECORDING = /your call is important|please continue to hold|calls? (may|will) be (recorded|monitored)|all (of )?our (agents|representatives|associates|advisors|executives)\b[^.]*\bbusy|thank you for your patience|please stay on the line|next available (agent|representative|associate|advisor|specialist|executive)/i;
+/** A voice assistant busy with the caller's request, not putting them in the queue. */
+const WORKING = /\b(let me (check|look|see|get|find|pull)|while I (get|check|look|pull|find|sort)|hold on while I|one moment while I)\b/i;
+/** "My name is Nidhi", "this is James": someone giving their own name. */
+const OWN_NAME = /\b(?:[Mm]y name is|[Tt]his is|[Yy]ou'?re speaking (?:with|to))\s+([A-Z][a-z]+)\b/;
+const NOT_NAMES = /^(The|A|An|Your|Our|It|Not|Just|Only|To|For|Welcome|Customer|Flight|Air)$/;
+/** "To continue in English, press 1". */
+const ENGLISH_KEY = /\benglish\b[^.!?]{0,30}?\bpress\s+([0-9]|zero|one|two|three|four|five|six|seven|eight|nine)\b/i;
+const DIGIT_WORDS: Record<string, string> = { zero: "0", one: "1", two: "2", three: "3", four: "4", five: "5", six: "6", seven: "7", eight: "8", nine: "9" };
+/** An option for another language, or an optional extra that only ends or lengthens the call. */
+const OTHER_LANGUAGE = /espa[nñ]ol|spanish|oprima|appuyez|\bpara\b|fran[cç]ais|french|marque/i;
+const OPTIONAL_EXTRA = /survey|call ?back|text message|receive a text|\bsms\b|send you a (text|link)/i;
+const BOT_QUESTION = /\b(am i|are you)\s+(talking|speaking) (to|with) (a |an )?(bot|robot|machine|computer|real person|human|automated)|\bare you (a |an )?(bot|robot|real person|human|machine|automated)\b/i;
+const ASKS_FOR_PERSON = /\b(agent|representative|a person|a human|someone|operator|customer (service|care))\b/i;
+/** Never said for the caller unless they typed it on the page. */
+const PRIVATE_WORDS = /\b(card|date of birth|birthday|pin|password|cvv|security code|social security|expir\w*|payment details)\b/i;
+
+const WAITING_FOR_KEY =
+  'The line is waiting for a key now: choose the closest option — "any other queries", "general inquiries", an agent — or 0.';
 
 type Phase = "planned" | "dialling" | "menus" | "hold" | "person" | "joined" | "ended";
 
@@ -33,13 +80,18 @@ export interface SessionOptions {
   hint?: string;
   model: ModelConfig;
   log?: (msg: string) => void;
+  waits?: Partial<typeof WAITS>;
 }
+
+const norm = (t: string) => t.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+const digitsIn = (t: string) => (t.match(/[0-9]/g) ?? []).length;
 
 export class CallSession {
   readonly id: string;
   private readonly messages: ServerMessage[] = [];
   private readonly listeners = new Set<(m: ServerMessage) => void>();
   private readonly events: CallEvent[] = [];
+  private readonly waits: typeof WAITS;
   private phase: Phase = "planned";
   private pressed: string[] = [];
   /** The latest menu's options, so a later line can be read against them ("for any other queries, press 6"). */
@@ -56,6 +108,34 @@ export class CallSession {
   private lineMissed = false;
   /** The last words heard were cut off by length, so the next ones carry on from them. */
   private lastCapped = false;
+  /** Every piece the line said since the last key or spoken phrase: a read that fails loses none of them. */
+  private heardSince: string[] = [];
+  /** Words heard and not yet read. A read that is running is never queued behind: the next read takes them all. */
+  private pending: Heard[] = [];
+  private nextNote: string | undefined;
+  private busy = false;
+  /** After a read: re-read once the line is quiet ("reread" after a failed read, "nudge" after a menu with no key). */
+  private awaiting: "reread" | "nudge" | null = null;
+  private nudged = false;
+  private rereads = 0;
+  /** The line called itself an automated assistant, and no transfer has been heard since. */
+  private botLine = false;
+  /** Everything the line said on this call, to know a recording when it comes round again. */
+  private heardTexts: string[] = [];
+  /** Sentences said to the line, and how often a person was asked for. */
+  private said: string[] = [];
+  private personAsks = 0;
+  private lastSaidAskedForPerson = false;
+  /** Words the line began while the assistant was speaking are a reaction to half a sentence: not read. */
+  private speakingFrom = 0;
+  private speakingUntil = 0;
+  private english = false;
+  /** The line asked for a number the user has not given: when, and whether 0 went in for it. */
+  private numberAskedAt = 0;
+  private zeroForNumber = false;
+  private lastActionAt = 0;
+  private lastWordsAt = 0;
+  private ticker: ReturnType<typeof setInterval> | null = null;
   private seq = 0;
   private screens = 0;
   private reading: Promise<void> = Promise.resolve();
@@ -67,6 +147,7 @@ export class CallSession {
   constructor(private readonly o: SessionOptions) {
     this.id = o.id;
     this.log = o.log ?? (() => {});
+    this.waits = { ...WAITS, ...o.waits };
     // Fallbacks are logged against this call.
     this.o = { ...o, model: { ...o.model, log: this.log } };
   }
@@ -83,6 +164,10 @@ export class CallSession {
 
   get done(): boolean {
     return this.phase === "ended";
+  }
+
+  private get listening(): boolean {
+    return this.phase === "menus" || this.phase === "hold";
   }
 
   private send(m: ServerMessage) {
@@ -125,20 +210,89 @@ export class CallSession {
       answered: () => {
         this.emit({ type: "answered" });
         this.phase = "menus";
+        this.ticker ??= setInterval(() => this.tick(), 100);
       },
       heard: (h) => {
         // Listening stops for good once the user is on the call.
         if (this.phase === "joined" || this.phase === "ended") return;
-        this.reading = this.reading.then(() => this.onHeard(h)).catch((e) => this.log(`read failed: ${String(e)}`));
+        if (h.startedAt !== undefined && h.startedAt >= this.speakingFrom && h.startedAt < this.speakingUntil) {
+          this.log(`not read (began while we were speaking): ${h.text.slice(0, 120)}`);
+          return;
+        }
+        this.lastWordsAt = Date.now();
+        this.awaiting = null;
+        this.pending.push(h);
+        this.pump();
       },
       userConnected: () => {
         if (this.phase === "ended") return;
         this.phase = "joined";
         this.joinedAt = this.joinedAt || Date.now();
+        this.stopTicker();
         this.emit({ type: "user_joined" });
       },
       ended: (reason, detail) => void this.finish(reason, detail),
     });
+  }
+
+  private stopTicker() {
+    if (this.ticker) clearInterval(this.ticker);
+    this.ticker = null;
+  }
+
+  /** Reads what is waiting, one read at a time. Words that arrive during a read are all read together next. */
+  private pump(): void {
+    if (this.busy) return;
+    this.busy = true;
+    this.reading = (async () => {
+      while ((this.pending.length || this.nextNote) && this.listening) {
+        const batch = this.pending.splice(0);
+        const note = this.nextNote;
+        this.nextNote = undefined;
+        await this.onHeard(batch, note).catch((e) => this.log(`read failed: ${String(e)}`));
+      }
+      this.pending = [];
+      this.busy = false;
+    })();
+  }
+
+  /** How long the line has been quiet: from the line itself when it can tell, else since words last came in. */
+  private quietMs(): number {
+    return this.o.line.quietMs?.() ?? Date.now() - this.lastWordsAt;
+  }
+
+  /** Every 100 ms: things that happen because nothing was said. */
+  private tick(): void {
+    if (!this.listening || this.busy || this.pending.length) return;
+    const now = Date.now();
+    // A menu that got no key, or a read that failed, and the line has gone quiet: it is waiting for a key.
+    if (this.awaiting && this.quietMs() >= this.waits.keyQuiet) {
+      const nudge = this.awaiting === "nudge";
+      this.awaiting = null;
+      if (nudge) this.nudged = true;
+      else this.rereads++;
+      this.log(nudge ? "the line went quiet with no key: reading again" : "reading again after a failed read");
+      this.nextNote = nudge ? WAITING_FOR_KEY : "The line has gone quiet since these words.";
+      this.pump();
+      return;
+    }
+    // Asked for a number the user has not given: most lines take 0 as a request for a person.
+    if (this.numberAskedAt && now - this.numberAskedAt >= this.waits.number && !this.zeroForNumber && this.phase === "menus") {
+      this.numberAskedAt = 0;
+      this.zeroForNumber = true;
+      void this.pressKey("0", "No number to give; 0 usually reaches a person");
+      return;
+    }
+    // Sound but no words for a long while after an action: music, the hold queue.
+    if (
+      this.phase === "menus" &&
+      this.lastActionAt &&
+      now - Math.max(this.lastActionAt, this.lastWordsAt) >= this.waits.music &&
+      this.quietMs() < this.waits.sound
+    ) {
+      this.log("music with no words: on hold");
+      this.startHold(undefined);
+    }
   }
 
   /** Sends keys and remembers when they went in. */
@@ -148,70 +302,188 @@ export class CallSession {
     this.lineMissed = false;
     // Words begun before this key are caught by lastKeyAt; anything after it is new.
     this.lastCapped = false;
+    this.acted();
   }
 
-  private async onHeard(h: Heard): Promise<void> {
-    if (this.phase === "joined" || this.phase === "ended" || this.phase === "person") return;
-    const text = h.text;
+  /** A key or a phrase went in: what was heard so far has been answered. */
+  private acted() {
+    this.lastActionAt = Date.now();
+    this.heardSince = [];
+    this.awaiting = null;
+    this.nudged = false;
+    this.rereads = 0;
+    this.numberAskedAt = 0;
+  }
+
+  /** A key the assistant chose, with its reason on the page. */
+  private async pressKey(keys: string, reason: string, retry = false): Promise<void> {
+    // The key waits for the line to go quiet: many menus ignore keys pressed while they talk.
+    await this.press(keys);
+    if (!this.listening) return;
+    this.lastKey = { keys, retried: retry };
+    this.pressed.push(keys);
+    this.emit({ type: "key_pressed", keys, reason, by: "assistant" });
+  }
+
+  /**
+   * Says a sentence to a voice assistant, once the line is quiet. Never the same sentence twice, a person asked for at
+   * most twice and never twice in a row, and never digits or private details the user did not type.
+   */
+  private async speak(text: string, why = ""): Promise<boolean> {
+    const said = this.said.map(norm);
+    const asksForPerson = ASKS_FOR_PERSON.test(text);
+    const refuse =
+      this.pressed.length >= MAX_PRESSES
+        ? "enough said"
+        : said.includes(norm(text)) && text !== BOT_ANSWER
+          ? "already said"
+          : asksForPerson && (this.personAsks >= 2 || this.lastSaidAskedForPerson)
+            ? "asked for a person enough"
+            : digitsIn(text) >= 4 || PRIVATE_WORDS.test(text)
+              ? "private details"
+              : "";
+    if (refuse) {
+      this.log(`not said (${refuse}): ${text}`);
+      return false;
+    }
+    const line = this.o.line;
+    if (line.quietMs) await untilQuiet(() => line.quietMs!(), () => !this.listening, this.waits.speakGap, this.waits.speakMax);
+    if (!this.listening) return false;
+    this.speakingFrom = Date.now();
+    // About two and a half words a second, and a moment for the audio to start.
+    this.speakingUntil = this.speakingFrom + 800 + text.split(/\s+/).length * 400;
+    await line.say(text);
+    this.said.push(text);
+    if (asksForPerson) this.personAsks++;
+    this.lastSaidAskedForPerson = asksForPerson;
+    this.pressed.push(`"${text}"`);
+    this.acted();
+    this.emit({ type: "line_said", speaker: "assistant", text });
+    if (why) this.log(`said "${text}" (${why})`);
+    return true;
+  }
+
+  private startHold(announcement: string | undefined) {
+    if (this.phase === "hold") return;
+    this.phase = "hold";
+    this.botLine = false;
+    this.holdStartedAt = Date.now();
+    this.emit({ type: "on_hold", announcement });
+    void this.screen("hold", "Just placed on hold.");
+  }
+
+  private async read(text: string, capped: boolean, note: string | undefined): Promise<Reading | null> {
+    try {
+      return await readLine(this.o.model, {
+        goal: this.o.goal,
+        companyName: this.o.company.name,
+        heard: text,
+        pressedSoFar: this.pressed,
+        lastMenu: this.lastMenu,
+        lastKey: this.lastKey?.keys,
+        cutOff: capped,
+        hint: this.o.hint,
+        heardSince: this.heardSince,
+        note,
+        botLine: this.botLine,
+        onHold: this.phase === "hold",
+        heardBefore: this.phase === "hold" ? this.heardTexts.slice(-6).map((t) => t.slice(0, 120)) : undefined,
+        saidSoFar: this.said,
+      });
+    } catch (e) {
+      this.log(`read failed: ${String(e)}`);
+      return null;
+    }
+  }
+
+  private async onHeard(batch: Heard[], note?: string): Promise<void> {
+    if (!this.listening) return;
     // Words the line began before our last key went in are the rest of the menu that key answered.
-    const before = h.startedAt !== undefined && h.startedAt < this.lastKeyAt;
+    const fresh = batch.filter((h) => !(h.startedAt !== undefined && h.startedAt < this.lastKeyAt));
+    const before = batch.length > 0 && fresh.length === 0;
+    const pieces = before ? batch : fresh;
+    const newText = pieces.map((h) => h.text).join(" ");
+    const capped = Boolean(pieces.at(-1)?.capped);
     const carriesOn = before || this.lastCapped;
-    this.lastCapped = Boolean(h.capped);
-    if (!before && MISSED.test(text)) this.lineMissed = true;
-    let reading: Reading = await readLine(this.o.model, {
-      goal: this.o.goal,
-      companyName: this.o.company.name,
-      heard: text,
-      pressedSoFar: this.pressed,
-      lastMenu: this.lastMenu,
-      lastKey: this.lastKey?.keys,
-      cutOff: h.capped,
-      hint: this.o.hint,
-    });
-    if ((this.phase as Phase) === "joined" || (this.phase as Phase) === "ended") return;
-    // Ringing the user on a mistake costs them a call, so outside hold a person needs a whole sentence.
-    if (reading.kind === "person" && this.phase !== "hold") {
-      const words = text.split(/\s+/).filter(Boolean).length;
-      if (words < MIN_PERSON_WORDS || /[-–—]$/.test(text.trim()) || /virtual|automated|assistant/i.test(text)) {
-        reading = { kind: "other", why: "Not sure yet that a person answered" };
+    if (pieces.length) this.lastCapped = capped;
+    const repeat = pieces.length > 0 && this.heardTexts.includes(norm(newText));
+    if (!before) {
+      for (const h of pieces) this.heardSince.push(h.text);
+      while (this.heardSince.join(" ").length > HEARD_SINCE_CHARS && this.heardSince.length > 1) this.heardSince.shift();
+      if (MISSED.test(newText) && !ASKS_NUMBER.test(newText)) this.lineMissed = true;
+      if (BOT_LINE.test(newText)) this.botLine = true;
+      if (TRANSFER.test(newText)) this.botLine = false;
+    }
+    if (pieces.length) {
+      this.heardTexts.push(norm(newText));
+      this.lastLine = newText;
+    }
+    // With nothing new, the read covers everything since the last action.
+    const text = newText || this.heardSince.join(" ");
+    if (!text) return;
+
+    if (!before && pieces.length) {
+      // "To continue in English, press 1" needs no thought.
+      const english = ENGLISH_KEY.exec(newText)?.[1]?.toLowerCase();
+      if (english && !this.english) {
+        this.english = true;
+        this.log(`heard (English, press ${DIGIT_WORDS[english] ?? english}): ${newText.slice(0, 160)}`);
+        this.emit({ type: "line_said", speaker: "line", text: newText });
+        return this.pressKey(DIGIT_WORDS[english] ?? english, "Continue in English");
+      }
+      if (BOT_QUESTION.test(newText)) {
+        this.emit({ type: "line_said", speaker: "line", text: newText });
+        await this.speak(BOT_ANSWER, "asked if it is talking to a bot");
+        return;
       }
     }
-    this.log(`heard (${reading.kind}${reading.kind === "menu" ? ` press ${reading.press}` : reading.kind === "voice" ? ` say "${reading.say}"` : ""}${h.capped ? ", cut off" : ""}${before ? ", said before our key" : ""}): ${text.slice(0, 160)}`);
-    this.emit({ type: "line_said", speaker: reading.kind === "person" ? "person" : "line", text });
-    this.lastLine = text;
+
+    let reading = await this.read(text, capped, note);
+    if (!this.listening) return;
+    if (!reading) {
+      // The words stay in heardSince: the next read, or a re-read once the line is quiet, covers them.
+      if (pieces.length) this.emit({ type: "line_said", speaker: "line", text: newText });
+      if (!before && this.rereads < 2) this.awaiting = "reread";
+      return;
+    }
+    // A key the line did not offer: ask once more, at once, with the keys it did.
+    if (reading.kind === "menu" && reading.press && !before) {
+      const offered = carriesOn ? addOptions(this.lastMenu, reading.options) : reading.options;
+      const isOffered = (k: string) => offered.some((o) => o.keys === k) || (note === WAITING_FOR_KEY && k === "0");
+      if (!isOffered(reading.press)) {
+        const notOffered = `Key ${reading.press} is not offered. Offered: ${offered.map((o) => `${o.keys} ${o.label}`).join("; ") || "none"}.`;
+        this.log(notOffered);
+        const again = (await this.read(text, capped, [note, notOffered].filter(Boolean).join("\n"))) ?? reading;
+        if (!this.listening) return;
+        reading = again.kind === "menu" && again.press && !isOffered(again.press) ? { ...again, press: null } : again;
+      }
+    }
+    reading = this.judge(reading, newText || text, repeat);
+
+    this.log(`heard (${reading.kind}${reading.kind === "menu" ? ` press ${reading.press}` : reading.kind === "voice" ? ` say "${reading.say}"` : ""}${capped ? ", cut off" : ""}${before ? ", said before our key" : ""}${note ? ", read again" : ""}): ${text.slice(0, 160)}`);
+    if (pieces.length) this.emit({ type: "line_said", speaker: reading.kind === "person" ? "person" : "line", text: newText });
     switch (reading.kind) {
       case "menu": {
         if (reading.options.length) this.lastMenu = carriesOn ? addOptions(this.lastMenu, reading.options) : reading.options;
-        this.emit({ type: "menu_heard", prompt: reading.prompt || text, options: reading.options });
-        const choice = this.choose(reading.press, reading.why, before);
-        if (choice.keys) {
-          // The key waits for the line to go quiet: many menus ignore keys pressed while they talk.
-          await this.press(choice.keys);
-          if ((this.phase as Phase) === "ended" || (this.phase as Phase) === "joined") return;
-          this.lastKey = { keys: choice.keys, retried: choice.retry };
-          this.pressed.push(choice.keys);
-          this.emit({ type: "key_pressed", keys: choice.keys, reason: choice.reason, by: "assistant" });
-        }
+        if (pieces.length) this.emit({ type: "menu_heard", prompt: reading.prompt || text, options: reading.options });
+        const choice = this.choose(reading.press, reading.why, before, ASKS_NUMBER.test(newText));
+        if (choice.keys) await this.pressKey(choice.keys, choice.reason, choice.retry);
+        else if (!before && !this.nudged && this.phase === "menus") this.awaiting = "nudge";
         void this.screen("menu", choice.keys ? `The assistant pressed ${choice.keys}.` : choice.reason);
         break;
       }
       case "voice": {
-        if (!reading.say || this.pressed.length >= MAX_PRESSES) break;
+        if (!reading.say) break;
         // A voice menu: no keys to list, the answer is spoken.
         this.emit({ type: "menu_heard", prompt: reading.prompt || text, options: [] });
-        await this.o.line.say(reading.say);
-        this.pressed.push(`"${reading.say}"`);
-        this.emit({ type: "line_said", speaker: "assistant", text: reading.say });
-        void this.screen("menu", `An automated assistant asked what the call is about; the assistant said "${reading.say}".`);
+        if (await this.speak(reading.say, reading.why)) {
+          void this.screen("menu", `An automated assistant asked what the call is about; the assistant said "${reading.say}".`);
+        }
         break;
       }
       case "hold": {
-        if (this.phase !== "hold") {
-          this.phase = "hold";
-          this.holdStartedAt = Date.now();
-          this.emit({ type: "on_hold", announcement: reading.announcement ?? undefined });
-          void this.screen("hold", "Just placed on hold.");
-        } else {
+        if (this.phase !== "hold") this.startHold(reading.announcement ?? undefined);
+        else {
           this.emit({
             type: "hold_update",
             waitedSec: Math.round((Date.now() - this.holdStartedAt) / 1000),
@@ -223,11 +495,14 @@ export class CallSession {
       case "question": {
         this.lastQuestion = reading.question || text;
         this.emit({ type: "question_asked", text: reading.question, kind: reading.answerKind });
+        // A number the user may not have: if they do not answer on the page, 0 goes in after a short wait.
+        if ((reading.answerKind === "account_number" || ASKS_NUMBER.test(text)) && !this.numberAskedAt) this.numberAskedAt = Date.now();
         void this.screen("question", "The line asked something only the user can answer.");
         break;
       }
       case "person": {
         this.phase = "person";
+        this.stopTicker();
         this.joinedAt = this.joinedAt || Date.now();
         // The line says DISCLOSURE as it rings the user in, before anything else happens on the call.
         this.emit({ type: "line_said", speaker: "assistant", text: DISCLOSURE });
@@ -241,15 +516,47 @@ export class CallSession {
     }
   }
 
+  /** Checks the reader's call on people and hold against what is known about this line. */
+  private judge(reading: Reading, text: string, repeat: boolean): Reading {
+    const name = OWN_NAME.exec(text)?.[1];
+    const ownName =
+      !!name && !NOT_NAMES.test(name) && !norm(this.o.company.name).split(" ").includes(name.toLowerCase()) && !BOT_LINE.test(text) && !/\bpress\b/i.test(text);
+    if (reading.kind === "person") {
+      // A bot that gave itself a name is still the bot, until a transfer.
+      if (this.botLine) return { kind: "other", why: "The line's automated assistant, not a person" };
+      if (this.phase === "hold" && (RECORDING.test(text) || repeat)) return { kind: "hold", announcement: text };
+      // Ringing the user on a mistake costs them a call, so outside hold a person needs a whole sentence or a name.
+      const words = text.split(/\s+/).filter(Boolean).length;
+      if (this.phase !== "hold" && !ownName && (words < MIN_PERSON_WORDS || /[-–—]$/.test(text.trim()) || /virtual|automated|assistant/i.test(text))) {
+        return { kind: "other", why: "Not sure yet that a person answered" };
+      }
+      return reading;
+    }
+    if (ownName && !this.botLine && !RECORDING.test(text) && !repeat && (reading.kind === "other" || reading.kind === "hold")) {
+      return { kind: "person", why: `${name} gave their name` };
+    }
+    // A voice assistant looking something up is not the queue.
+    if (reading.kind === "hold" && this.botLine && WORKING.test(text) && !TRANSFER.test(text) && !RECORDING.test(text)) {
+      return { kind: "other", why: "The assistant is working on it" };
+    }
+    return reading;
+  }
+
   /**
    * Whether to press the key the reader chose. A menu the line says it missed gets the same key once more, never
-   * twice; words said before our last key went in get no new key.
+   * twice; words said before our last key went in get no new key; never a key for another language or an extra.
    */
-  private choose(press: string | null, why: string, before: boolean): { keys: string | null; reason: string; retry: boolean } {
+  private choose(press: string | null, why: string, before: boolean, asksNumber = false): { keys: string | null; reason: string; retry: boolean } {
     const none = (reason: string) => ({ keys: null, reason, retry: false });
     if (!press) return none("Nothing fits; let the user choose.");
     if (this.pressed.length >= MAX_PRESSES) return none("Enough keys pressed; let the user choose.");
     if (before) return none("The line was finishing the menu the last key answered; no new key.");
+    if (press.length >= 4) return none("A long number is the user's to give.");
+    const label = this.lastMenu.find((o) => o.keys === press)?.label ?? "";
+    if (OTHER_LANGUAGE.test(label)) return none(`${press} is for another language.`);
+    if (OPTIONAL_EXTRA.test(label)) return none(`${press} is an optional extra.`);
+    // "Sorry, we did not receive any response. Please enter your ticket number" asks something new.
+    if (asksNumber && this.lastKey?.keys === press) return none("The line now asks for a number; not the same key again.");
     if (this.lineMissed && this.lastKey?.keys === press) {
       if (this.lastKey.retried) return none(`The line did not take ${press} twice; let the user choose.`);
       return { keys: press, reason: "The line missed it; pressed again", retry: true };
@@ -271,6 +578,8 @@ export class CallSession {
       case "say": {
         const text = action.text.trim().slice(0, 200);
         if (!text) return;
+        // The user answered: the wait for a number they might not have is over.
+        this.numberAskedAt = 0;
         const digits = text.replace(/[\s-]+/g, "");
         if (action.private && /^[0-9*#]{2,30}$/.test(digits)) {
           // A number is keyed in as tones, the way the line asked for it, with the # it asked to end on.
@@ -281,9 +590,11 @@ export class CallSession {
         } else if (action.private) {
           // Codes are read one character at a time, and only the fact that an answer was given is kept.
           await this.o.line.say(text.replace(/\s+/g, "").split("").join(", "));
+          this.acted();
           this.emit({ type: "line_said", speaker: "assistant", text: "(your answer)" });
         } else {
           await this.o.line.say(text);
+          this.acted();
           this.emit({ type: "line_said", speaker: "assistant", text });
         }
         return;
@@ -303,26 +614,25 @@ export class CallSession {
     const joined = this.phase === "joined";
     const wasPerson = this.phase === "person";
     this.phase = "ended";
+    this.stopTicker();
     await this.reading.catch(() => {});
     const outcome = joined ? "joined" : reason === "failed" ? "failed" : reason === "hung_up" ? "hung_up" : "missed";
+    const endedAt = Date.now();
     this.emit({
       type: "call_ended",
       outcome,
-      durationSec: Math.round((Date.now() - this.startedAt) / 1000),
+      durationSec: Math.round((endedAt - this.startedAt) / 1000),
       ...(outcome === "failed" ? { detail: detail ?? "not_placed" } : {}),
     });
     const transcript = this.events
       .flatMap((e) => (e.type === "line_said" ? [`${e.speaker}: ${e.text}`] : e.type === "key_pressed" ? [`(pressed ${e.keys})`] : []))
       .join("\n");
-    // The summary runs beside the ended screen, so the user is not kept waiting for it.
-    void summarise(this.o.model, { goal: this.o.goal, companyName: this.o.company.name, transcript })
-      .then((s) => this.emit({ type: "summary", text: s.text, reference: s.reference, promises: s.promises }))
-      .catch((e) => this.log(`summary failed: ${String(e)}`));
-    const holdSec = this.holdStartedAt ? Math.round(((this.joinedAt || Date.now()) - this.holdStartedAt) / 1000) : 0;
+    const holdSec = this.holdStartedAt ? Math.round(((this.joinedAt || endedAt) - this.holdStartedAt) / 1000) : 0;
+    const clock = (sec: number) => `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
     const facts = [
       this.pressed.length ? `keys and answers given: ${this.pressed.join(", ")}` : "no keys pressed",
-      holdSec ? `time on hold: ${Math.floor(holdSec / 60)}:${String(holdSec % 60).padStart(2, "0")}` : "never on hold",
-      `call length: ${Math.floor((Date.now() - this.startedAt) / 60000)}:${String(Math.floor(((Date.now() - this.startedAt) / 1000) % 60)).padStart(2, "0")}`,
+      this.holdStartedAt ? `time on hold: ${clock(holdSec)}` : "never on hold",
+      `call length: ${clock(Math.floor((endedAt - this.startedAt) / 1000))}`,
       `outcome: ${
         outcome === "failed"
           ? FAIL_TEXT[detail ?? "not_placed"]
@@ -335,6 +645,10 @@ export class CallSession {
                 : `${this.o.company.name}'s line hung up before a person answered${this.lastLine ? `; the last thing it said: "${this.lastLine.slice(0, 200)}"` : ""}`
       }`,
     ].join("; ");
+    // The summary runs beside the ended screen, so the user is not kept waiting for it. It gets the same facts.
+    void summarise(this.o.model, { goal: this.o.goal, companyName: this.o.company.name, transcript, facts })
+      .then((s) => this.emit({ type: "summary", text: s.text, reference: s.reference, promises: s.promises }))
+      .catch((e) => this.log(`summary failed: ${String(e)}`));
     await this.screen(
       "ended",
       `The call is over. Use exactly these facts, never others: ${facts}. Listening stopped when the user was rung in, so nothing said after that is known: never say what was agreed then.`,

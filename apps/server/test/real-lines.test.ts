@@ -1,0 +1,322 @@
+/**
+ * How the call engine behaves on real lines: slow reads, menus heard in pieces, numbers the caller does not have,
+ * voice assistants, people and hold queues. The line is driven by hand and the model is scripted: no network, no credit.
+ */
+import { describe, expect, it } from "vitest";
+import type { ModelConfig } from "@mb/model";
+import type { CallEvent } from "@mb/protocol";
+import { MENU_EXAMPLE } from "@mb/ui";
+import { BOT_ANSWER, CallSession } from "../src/session";
+import type { Line, LineHandlers } from "../src/line/types";
+
+type Req = { stream?: boolean; messages: { role: string; content: string }[] };
+type Reply = object | Error;
+
+/** A model that answers reads from a script, given what the read was told. */
+function scripted(read: (user: string, n: number) => Reply | Promise<Reply>) {
+  const reads: string[] = [];
+  const summaries: string[] = [];
+  const client = {
+    chat: {
+      completions: {
+        create: async (req: Req) => {
+          const system = req.messages[0]?.content ?? "";
+          const user = req.messages.at(-1)?.content ?? "";
+          if (req.stream) {
+            return (async function* () {
+              for (const line of MENU_EXAMPLE.split("\n")) yield { choices: [{ delta: { content: line + "\n" } }] };
+            })();
+          }
+          if (system.startsWith("Summarise")) {
+            summaries.push(user);
+            return { choices: [{ message: { content: '{"text":"Done.","reference":null,"promises":[]}' } }] };
+          }
+          if (!system.startsWith("You listen")) return { choices: [{ message: { content: "{}" } }] };
+          reads.push(user);
+          const reply = await read(user, reads.length);
+          if (reply instanceof Error) throw reply;
+          return { choices: [{ message: { content: JSON.stringify(reply) }, finish_reason: "stop" }] };
+        },
+      },
+    },
+  };
+  const model = { client, screenModel: "m", decisionModel: "m", quick: {}, name: "nebius", provider: "nebius" } as unknown as ModelConfig;
+  return { model, reads, summaries };
+}
+
+/** A line driven by hand. `quiet` is how long it has been quiet, in ms. */
+function handLine() {
+  let h: LineHandlers | null = null;
+  const pressed: string[] = [];
+  const said: string[] = [];
+  const state = { quiet: 0 };
+  const line: Line = {
+    dial: async (handlers) => void (h = handlers),
+    pressKeys: async (k) => void pressed.push(k),
+    say: async (t) => void said.push(t),
+    quietMs: () => state.quiet,
+    connectUser: async () => {},
+    hangUp: async () => h?.ended("hung_up"),
+  };
+  return { line, pressed, said, state, handlers: () => h! };
+}
+
+const FAST = { keyQuiet: 50, number: 80, music: 150, sound: 3000, speakGap: 0, speakMax: 50 };
+const COMPANY = { name: "Air India", number: "+18886341407" };
+const GOAL = "My checked bag did not arrive on my flight from Delhi to Newark";
+
+async function call(read: (user: string, n: number) => Reply | Promise<Reply>, waits = FAST) {
+  const m = scripted(read);
+  const l = handLine();
+  const session = new CallSession({ id: "r", company: COMPANY, goal: GOAL, line: l.line, model: m.model, waits });
+  const events: CallEvent[] = [];
+  session.subscribe((msg) => msg.kind === "event" && events.push(msg.event));
+  await session.start();
+  l.handlers().answered();
+  const until = async (test: () => boolean, ms = 2000) => {
+    const end = Date.now() + ms;
+    while (!test()) {
+      if (Date.now() > end) throw new Error(`timed out; events: ${events.map((e) => e.type).join(", ")}; pressed ${l.pressed}`);
+      await new Promise((r) => setTimeout(r, 5));
+    }
+  };
+  const heard = (text: string, extra: { capped?: boolean; startedAt?: number } = {}) => l.handlers().heard({ text, startedAt: Date.now(), ...extra });
+  const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  return { ...m, ...l, session, events, until, heard, pause };
+}
+
+const menu = (options: [string, string][], press: string | null, why = "") => ({
+  kind: "menu",
+  prompt: "",
+  options: options.map(([keys, label]) => ({ keys, label })),
+  press,
+  why,
+});
+const has = (events: CallEvent[], type: CallEvent["type"]) => events.some((e) => e.type === type);
+
+const FIRST_HALF =
+  "To inquire about booking, press one. For baggage-related information, press two. For refunds, press three. For check-in assistance, press four. To share feedback or make complaints, press five.";
+const TAIL = "For any other queries, press six. To hear this information again, press zero. To go back to the previous menu, press star";
+const INTERNATIONAL: [string, string][] = [
+  ["1", "Booking"],
+  ["2", "Baggage information"],
+  ["3", "Refunds"],
+  ["4", "Check-in"],
+  ["5", "Feedback"],
+  ["6", "Any other queries"],
+  ["0", "Hear again"],
+  ["*", "Previous menu"],
+];
+
+describe("reads that fail or run slow", () => {
+  it("keeps the words of a failed read, so the rest of the menu is read with them and gets its key", async () => {
+    const c = await call((user) => {
+      if (!user.includes("press six")) return new Error("Request timed out.");
+      return user.includes(FIRST_HALF) ? menu(INTERNATIONAL, "6", "No ticket; any other queries") : menu(INTERNATIONAL.slice(5), "0");
+    });
+    c.heard(FIRST_HALF);
+    // The read is tried twice and fails both times.
+    await c.until(() => c.reads.length === 2);
+    await c.pause(20);
+    c.heard(TAIL);
+    await c.until(() => c.pressed.length === 1);
+    expect(c.pressed).toEqual(["6"]);
+    const last = c.reads.at(-1)!;
+    expect(last).toContain("Heard since the last action, one piece per line; piece boundaries and punctuation may be wrong:");
+    expect(last).toContain(`- ${FIRST_HALF}`);
+    await c.session.act({ kind: "hang_up" });
+  });
+
+  it("reads everything that arrived during a slow read in one go, never one after another", async () => {
+    const c = await call(async (_user, n) => {
+      if (n === 1) await new Promise((r) => setTimeout(r, 150));
+      return { kind: "other", why: "" };
+    });
+    c.heard("Welcome to Air India.");
+    await c.until(() => c.reads.length === 1);
+    c.heard("Calls may be recorded.");
+    c.heard("For first class, press one.");
+    await c.until(() => c.reads.length === 2);
+    await c.pause(200);
+    expect(c.reads).toHaveLength(2);
+    expect(c.reads[1]).toContain('The line just said: "Calls may be recorded. For first class, press one."');
+    await c.session.act({ kind: "hang_up" });
+  });
+});
+
+describe("a menu always gets a key", () => {
+  it("reads again once the line goes quiet with no key, and takes the closest option", async () => {
+    const c = await call((user) => (user.includes("waiting for a key now") ? menu(INTERNATIONAL, "6", "Closest: any other queries") : menu(INTERNATIONAL, null)));
+    c.state.quiet = 0;
+    c.heard(`${FIRST_HALF} ${TAIL}`);
+    await c.until(() => c.reads.length === 1);
+    await c.pause(30);
+    expect(c.pressed).toEqual([]);
+    c.state.quiet = 5000;
+    await c.until(() => c.pressed.length === 1);
+    expect(c.pressed).toEqual(["6"]);
+    expect(c.reads[1]).toContain(`The line just said: "${FIRST_HALF} ${TAIL}"`);
+    await c.session.act({ kind: "hang_up" });
+  });
+
+  it("asks again at once when the reader picks a key the line did not offer", async () => {
+    const c = await call((user) =>
+      user.includes("Key 9 is not offered") ? menu([["1", "Bookings"], ["2", "Baggage"]], "2", "Baggage") : menu([["1", "Bookings"], ["2", "Baggage"]], "9"),
+    );
+    c.heard("For bookings, press one. For baggage, press two.");
+    await c.until(() => c.pressed.length === 1);
+    expect(c.pressed).toEqual(["2"]);
+    expect(c.reads[1]).toContain("Key 9 is not offered. Offered: 1 Bookings; 2 Baggage.");
+    await c.session.act({ kind: "hang_up" });
+  });
+});
+
+describe("asked for a number the caller does not have", () => {
+  it("presses 0 once if the user does not answer on the page", async () => {
+    const c = await call(() => ({ kind: "question", question: "Enter your ticket number", answerKind: "account_number", why: "" }));
+    c.heard("Please enter your 13 digit ticket number followed by the hash key.");
+    await c.until(() => c.pressed.length === 1);
+    expect(c.pressed).toEqual(["0"]);
+    c.heard("Please enter your 13 digit ticket number followed by the hash key.");
+    await c.pause(250);
+    expect(c.pressed).toEqual(["0"]);
+    await c.session.act({ kind: "hang_up" });
+  });
+
+  it("waits for the user's own answer instead when they give one", async () => {
+    const c = await call(() => ({ kind: "question", question: "Enter your ticket number", answerKind: "account_number", why: "" }));
+    c.heard("Please enter your ticket number.");
+    await c.until(() => has(c.events, "question_asked"));
+    await c.session.act({ kind: "say", text: "0981234567", private: true });
+    await c.pause(200);
+    expect(c.pressed).toEqual(["0981234567"]);
+    await c.session.act({ kind: "hang_up" });
+  });
+
+  it("treats 'we did not receive any response, please enter your ticket number' as a new question, not a missed key", async () => {
+    const c = await call((user) => menu([["1", "Bookings"], ["2", "Baggage"]], "2", user.includes("Sorry") ? "The line missed it" : "Baggage"));
+    c.heard("For bookings, press one. For baggage, press two.");
+    await c.until(() => c.pressed.length === 1);
+    c.heard("Sorry, we did not receive any response. Please enter your ticket number.");
+    await c.until(() => c.reads.length === 2);
+    await c.pause(30);
+    expect(c.pressed).toEqual(["2"]);
+    await c.session.act({ kind: "hang_up" });
+  });
+});
+
+describe("people, bots and hold", () => {
+  it("knows a person who gives their name", async () => {
+    const c = await call(() => ({ kind: "other", why: "" }));
+    c.heard("My name is Nidhi. How may I assist you?");
+    await c.until(() => has(c.events, "person_detected"));
+  });
+
+  it("never takes the line's virtual assistant for a person, even when it gives a name", async () => {
+    const c = await call((user) => (user.includes("My name is Maya") ? { kind: "person", why: "Gave a name" } : { kind: "other", why: "" }));
+    c.heard("Hi, I'm Air India's virtual assistant.");
+    c.heard("My name is Maya. How may I help you today?");
+    await c.until(() => c.reads.length >= 1 && c.reads.some((r) => r.includes("My name is Maya")));
+    await c.pause(30);
+    expect(has(c.events, "person_detected")).toBe(false);
+    expect(c.reads.at(-1)).toContain("This line called itself an automated or virtual assistant");
+    await c.session.act({ kind: "hang_up" });
+  });
+
+  it("does not take a voice assistant looking something up for the hold queue", async () => {
+    const c = await call((user) => (user.includes("hold on while I") ? { kind: "hold", announcement: null } : { kind: "other", why: "" }));
+    c.heard("I'm the automated assistant for Air India.");
+    await c.until(() => c.reads.length === 1);
+    c.heard("Please hold on while I get that sorted.");
+    await c.until(() => c.reads.length === 2);
+    await c.pause(30);
+    expect(has(c.events, "on_hold")).toBe(false);
+    await c.session.act({ kind: "hang_up" });
+  });
+
+  it("takes music with no words after a key for the hold queue", async () => {
+    const c = await call(() => menu([["6", "Any other queries"]], "6"));
+    c.heard("For any other queries, press six.");
+    await c.until(() => c.pressed.length === 1);
+    c.state.quiet = 0;
+    await c.until(() => has(c.events, "on_hold"));
+    await c.session.act({ kind: "hang_up" });
+  });
+
+  it("never takes a hold recording for a person", async () => {
+    const c = await call((user) => (user.includes("estimated wait") ? { kind: "hold", announcement: "wait" } : { kind: "person", why: "Sounds friendly" }));
+    c.heard("Your estimated wait time is four minutes.");
+    await c.until(() => has(c.events, "on_hold"));
+    c.heard("Your call is important to us. Please continue to hold.");
+    await c.until(() => has(c.events, "hold_update"));
+    expect(has(c.events, "person_detected")).toBe(false);
+    await c.session.act({ kind: "hang_up" });
+  });
+
+  it("presses the English key at once, without a read", async () => {
+    const c = await call(() => ({ kind: "other", why: "" }));
+    c.heard("To continue in English, press one. Para español, oprima dos.");
+    await c.until(() => c.pressed.length === 1);
+    expect(c.pressed).toEqual(["1"]);
+    expect(c.reads).toHaveLength(0);
+    await c.session.act({ kind: "hang_up" });
+  });
+
+  it("never presses a key for another language or an optional extra", async () => {
+    const c = await call((user) =>
+      user.includes("survey")
+        ? menu([["3", "Take a short survey"]], "3")
+        : menu([["1", "Bookings"], ["2", "Español"]], "2"),
+    );
+    c.heard("For bookings, press one. Para español, oprima dos.");
+    await c.until(() => c.reads.length === 1);
+    c.heard("To take a short survey after your call, press three.");
+    await c.until(() => c.reads.length >= 2);
+    await c.pause(30);
+    expect(c.pressed).toEqual([]);
+    await c.session.act({ kind: "hang_up" });
+  });
+});
+
+describe("speaking to a voice assistant", () => {
+  const voice = (say: string) => ({ kind: "voice", prompt: "", say, why: "" });
+
+  it("never repeats itself, asks for a person at most twice and never twice in a row, and never says private numbers", async () => {
+    const script = ["Speak to an agent", "Speak to an agent", "My bag did not arrive", "My bag did not arrive", "Card 4417 2231", "A representative, please", "Agent"];
+    const c = await call((_user, n) => voice(script[n - 1] ?? "Agent"));
+    // A quiet line: no hold music.
+    c.state.quiet = 60_000;
+    for (const [i] of script.entries()) {
+      // No start time: these come well after the assistant stopped speaking.
+      c.handlers().heard({ text: `What can I help you with? (${i})` });
+      await c.until(() => c.reads.length === i + 1);
+      await c.pause(10);
+    }
+    expect(c.said).toEqual(["Speak to an agent", "My bag did not arrive", "A representative, please"]);
+    await c.session.act({ kind: "hang_up" });
+  });
+
+  it("says it is an automated assistant when asked, and never reads words the line began while it spoke", async () => {
+    const c = await call(() => ({ kind: "other", why: "" }));
+    c.heard("Am I talking to a bot?");
+    await c.until(() => c.said.length === 1);
+    expect(c.said).toEqual([BOT_ANSWER]);
+    c.heard("Sorry, I didn't get that.", { startedAt: Date.now() });
+    await c.pause(50);
+    expect(c.reads).toHaveLength(0);
+    await c.session.act({ kind: "hang_up" });
+  });
+});
+
+describe("the end of the call", () => {
+  it("gives the summary the call's facts", async () => {
+    const c = await call((user) => (user.includes("wait") ? { kind: "hold", announcement: "wait" } : { kind: "other", why: "" }));
+    c.heard("Your estimated wait time is four minutes.");
+    await c.until(() => has(c.events, "on_hold"));
+    c.handlers().ended("company_hung_up");
+    await c.until(() => c.summaries.length === 1);
+    expect(c.summaries[0]).toContain("Facts:");
+    expect(c.summaries[0]).toContain("time on hold: 0:");
+    expect(c.summaries[0]).toContain("Air India's line hung up before a person answered");
+  });
+});

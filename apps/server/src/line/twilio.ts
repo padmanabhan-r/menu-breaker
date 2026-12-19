@@ -195,11 +195,15 @@ export class TwilioLine implements Line {
     return this.updates;
   }
 
+  quietMs(): number {
+    return this.utterances?.quietMs() ?? Infinity;
+  }
+
   async pressKeys(keys: string, opts: PressOptions = {}): Promise<void> {
     if (!/^[0-9*#]{1,12}$/.test(keys) || this.connecting) return;
     if (!opts.now) {
       const quiet = await untilQuiet(
-        () => this.utterances?.quietMs() ?? Infinity,
+        () => this.quietMs(),
         () => this.connecting || this.endedOnce,
       );
       if (this.connecting || this.endedOnce) return;

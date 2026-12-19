@@ -23,6 +23,8 @@ export interface Line {
   /** Sends keys once the company's side goes quiet (see keys.ts), or at once with `now`. */
   pressKeys(keys: string, opts?: PressOptions): Promise<void>;
   say(text: string): Promise<void>;
+  /** How long the company's side has been quiet, in ms, on lines that can tell. Hold music is not quiet. */
+  quietMs?(): number;
   /** Ring the user in and stop listening once they are connected. */
   connectUser(): Promise<void>;
   hangUp(): Promise<void>;
